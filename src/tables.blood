@@ -1,0 +1,101 @@
+// Decoder lookup tables. The module carries 1.6 KB of code rows and expands them once, in
+// `Workspace` set-up, into 12 KB of entries laid out for the decoder's hot loop.
+namespace htj2k
+
+priv fn reverse7(x: u64) -> u64 {
+    let r: u64 = 0
+    for i in 0u64..7 { r |= ((x >> i) & 1) << (6 - i) }
+    r
+}
+
+/// The CxtVLC rows in decoding order: `e_k:4 | e_1:4 | rho:4 | u_off:1 | length:3`.
+/// All sixteen codes are complete, so a row's place in the list implies its codeword.
+priv fn compact_rows() -> [u16; 802] {
+    let out: [u16; 802] = [0; 802]
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < 2048 {
+        let context = ((at >> 7) & 7).to_u32()
+        let code = reverse7(at & 127).to_u32()
+        let count: u64 = if at < 1024 { 444 } else { 358 }
+        for i in 0u64..count {
+            let row = if at < 1024 { VLC_ROWS0[i] } else { VLC_ROWS1[i] }
+            let len = row & 7
+            if (row >> 23) == context && (code & ((1u32 << len) - 1)) == ((row >> 3) & 127) {
+                out[n] = ((((row >> 14) & 15) << 12) | (((row >> 10) & 15) << 8) | (((row >> 19) & 15) << 4)
+                    | (((row >> 18) & 1) << 3) | len).to_u16()
+                n += 1
+                at += 128u64 >> len.to_u64()
+                break
+            }
+        }
+    }
+    out
+}
+
+priv const ROWS: [u16; 802] = compact_rows()
+
+/// Index: `non_initial_row:1 << 10 | context:3 << 7 | next 7 VLC bits`. An entry is a quad word
+/// whose `U` byte is still zero. The upper half of the table is all zeros, see `NO_QUAD`.
+///
+///     bits 0-5 codeword length     bit 6    u_off
+///     bits 7-9 its part of the next quad's context
+///     bit 11   two or more samples are significant
+///     bits 12-15 rho               bits 16-19 e_1     bits 20-23 e_k     bits 24-31 U
+@overflow(wrap)
+priv fn expand_vlc(mut table: [u32; 4096]) {
+    let at: u64 = 0
+    for i in 0u64..802 {
+        let row = ROWS[i].to_u32()
+        let rho = (row >> 4) & 15
+        let west = if at < 1024 { ((rho | (rho >> 1)) & 1) | ((rho >> 1) & 6) } else { ((rho >> 1) | (rho >> 2)) & 2 }
+        let many: u32 = if (rho & (rho - 1)) != 0 { 1 } else { 0 }
+        let entry = (row & 7) | ((row & 8) << 3) | (west << 7) | (many << 11) | (rho << 12) | ((row & 0xff00) << 8)
+        for _ in 0u32..(128u32 >> (row & 7)) {
+            table[((at & 1920) | reverse7(at & 127)) & 2047] = entry
+            at += 1
+        }
+    }
+}
+
+/// U-VLC prefix by its next three bits: `length:2 | suffix length:3 << 2 | value:3 << 5`.
+priv const U_PREFIX: [u8; 8] = [0xb7, 0x21, 0x42, 0x21, 0x67, 0x21, 0x42, 0x21]
+
+/// The context of the missing quad at the end of an odd row: its entries say it is empty.
+priv const NO_QUAD: u32 = 0x800
+
+/// Bit of a U-VLC entry that says the codes are too long for the table.
+priv const LONG: u64 = 0x40
+
+/// Decodes a quad pair's two U-VLC codes: total length in bits 0-5, then the values in bits 8-15
+/// and 24-31. `mode` holds the pair's `u_off` flags. In a block's first row two flags become
+/// mode 4, or 5 after a MEL one event, which raises both values.
+@inline(never) @overflow(wrap)
+priv fn uvlc(mode: u64, bits: u64) -> u64 {
+    let v = bits
+    let d0: u64 = if mode != 0 && mode != 2 { U_PREFIX[v & 7].to_u64() } else { 0 }
+    v = v >> (d0 & 3)
+    let d1: u64 = if mode < 2 { 0 }
+        // Without that event, a three-bit first prefix leaves one bit for the second.
+        else if mode == 4 && (d0 & 3) == 3 { 1 | (((v & 1) + 1) << 5) }
+        else { U_PREFIX[v & 7].to_u64() }
+    v = v >> (d1 & 3)
+    let raise: u64 = if mode == 5 { 2 } else { 0 }
+    let len0 = (d0 >> 2) & 7
+    let len1 = (d1 >> 2) & 7
+    let u0 = (d0 >> 5) + raise + (v & ((1u64 << len0) - 1))
+    let u1 = (d1 >> 5) + raise + ((v >> len0) & ((1u64 << len1) - 1))
+    ((d0 & 3) + (d1 & 3) + len0 + len1) | (u0 << 8) | (u1 << 24)
+}
+
+/// Index: `mode:3 << 8 | next 8 VLC bits`.
+@overflow(wrap)
+priv fn expand_uvlc(mut table: [u32; 2048]) {
+    for i in 0u64..2048 {
+        let entry = uvlc(i >> 8, i & 255)
+        table[i] = (if (entry & 63) > 8 { LONG } else { entry }).to_u32()
+    }
+}
+
+/// MEL exponents for states 0 to 12, one per nibble.
+priv const MEL_E: u64 = 0x5433222111000

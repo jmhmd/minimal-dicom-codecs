@@ -1,0 +1,7 @@
+# Downloads, caches and build outputs: see "Running it" in README.md
+.tools/
+.blood/
+build/
+corpus/
+target/
+.DS_Store

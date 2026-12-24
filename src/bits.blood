@@ -1,0 +1,180 @@
+// HTJ2K stuffs bits into its byte streams so that no two bytes look like a marker. OpenJPH
+// removes them a few bytes at a time inside the decode loop. Here each stream is unstuffed
+// once into a flat buffer. After that, any field is one unaligned load and a shift, with
+// no refill branch in the hot loop.
+namespace htj2k
+
+/// Useful bytes in the largest flat stream: 4,096 samples of up to 32 bits.
+priv const FLAT: u64 = 16384
+/// `FLAT` plus room for a full vector load at the last byte.
+priv const FLAT_BUF: u64 = 16448
+/// The VLC segment is at most 4,079 bytes.
+priv const VFLAT: u64 = 4096
+priv const VFLAT_BUF: u64 = 4160
+
+priv const LOW7: u64 = 0x7f7f7f7f7f7f7f7f
+priv const ONES: u64 = 0x0101010101010101
+
+/// Whether any byte of `w` is `0xff`.
+@inline(always) @overflow(wrap)
+priv fn has_ff(w: u64) -> bool {
+    let x = ~w
+    ((x - ONES) & w & ~LOW7) != 0
+}
+
+/// Unstuffs a forward stream (MagSgn, SigProp): the byte after `0xff` carries seven bits.
+/// The stream starts at `dst[1]`. Returns the index of the padding, which repeats `fill`.
+@overflow(wrap)
+priv fn unstuff_forward(src: [u8], mut dst: [u8; 16448], fill: u8) -> u64 {
+    let len = src.len()
+    let acc: u64 = 0
+    let held: u64 = 0
+    let at: u64 = 0
+    let out: u64 = 1
+    let short: u64 = 0
+    while at < len && out < FLAT - 8 {
+        if len - at >= 8 && short == 0 {
+            let w = std.bytes.load_u64_le(src, at)
+            if !has_ff(w) {
+                std.bytes.store_u64_le_slice(mut dst, out, acc | (w << held))
+                acc = (w >> 1) >> (63 - held)
+                out += 8
+                at += 8
+                continue
+            }
+        }
+        let d = src[at].to_u64()
+        at += 1
+        acc |= d << held
+        held += 8 - short
+        short = if d == 0xff { 1 } else { 0 }
+        if held >= 8 {
+            dst[out] = acc.to_u8()
+            acc = acc >> 8
+            held -= 8
+            out += 1
+        }
+    }
+    let pad = fill.to_u64() * ONES
+    std.bytes.store_u64_le_slice(mut dst, out, acc | (pad << held))
+    std.simd.u8x32.store(std.simd.u8x32.splat(fill), mut dst, out + 1)
+    out + 1
+}
+
+/// Unstuffs a backward stream (VLC, MagRef) that ends just before `end` and has `size` bytes.
+/// Reading towards lower addresses, a byte whose low seven bits are all ones carries only those
+/// seven when the byte before it was above `0x8f`. `acc`/`held` seed the output with bits already
+/// taken. The result is an ordinary forward, little-endian bit stream, zero-padded.
+@overflow(wrap)
+priv fn unstuff_backward(
+    src: [u8], end: u64, size: u64, seed: u64, seed_bits: u64, seed_high: bool, mut dst: [u8; 4160],
+) -> u64 {
+    let acc = seed
+    let held = seed_bits
+    let high = seed_high
+    let at = end
+    let left = size
+    let out: u64 = 0
+    while left > 0 && out < VFLAT - 8 {
+        if left >= 8 {
+            let w = std.bytes.load_u64_le(src, at - 8).swap_bytes()
+            // No byte with seven low ones: nothing in this word can be stuffed.
+            if !has_ff(w | ~LOW7) {
+                std.bytes.store_u64_le_slice(mut dst, out, acc | (w << held))
+                acc = (w >> 1) >> (63 - held)
+                high = (w >> 56) > 0x8f
+                out += 8
+                at -= 8
+                left -= 8
+                continue
+            }
+        }
+        at -= 1
+        left -= 1
+        let d = src[at].to_u64()
+        acc |= d << held
+        held += if high && (d & 0x7f) == 0x7f { 7u64 } else { 8u64 }
+        high = d > 0x8f
+        if held >= 8 {
+            dst[out] = acc.to_u8()
+            acc = acc >> 8
+            held -= 8
+            out += 1
+        }
+    }
+    std.bytes.store_u64_le_slice(mut dst, out, acc)
+    std.simd.u8x32.store(std.simd.u8x32.splat(0), mut dst, out + 1)
+    out + 1
+}
+
+/// MEL segment reader. It queues runs ahead of the VLC reader, which then needs no call in its loop:
+/// V8 would inline the reader there, whatever the module says, and run out of registers.
+@repr(C)
+priv struct Mel {
+    acc: u64
+    held: u64
+    k: u64
+    at: u64
+    end: u64
+    short: u64
+    /// Runs queued and runs taken since the start of the block.
+    queued: u64
+    taken: u64
+    /// Events that the queued runs cover.
+    ahead: u64
+}
+
+/// Decodes codewords until one ends in a one event and returns the zero events before it. Stops early
+/// once the run is longer than any block can consume, so padding cannot loop forever.
+@inline(never) @overflow(wrap)
+priv fn mel_next(mut m: Mel, src: [u8]) -> u64 {
+    let run: u64 = 0
+    let acc = m.acc
+    let held = m.held
+    while run < 4096 {
+        while held <= 48 {
+            let d: u64 = 0xff
+            if m.at < m.end {
+                d = src[m.at].to_u64()
+                m.at += 1
+                // The last byte is shared with the VLC segment.
+                if m.at == m.end { d |= 15 }
+            }
+            held += 8 - m.short
+            acc |= d << (64 - held)
+            m.short = if d == 0xff { 1 } else { 0 }
+        }
+        let e = (MEL_E >> (4 * m.k)) & 7
+        if (acc >> 63) != 0 {
+            run += 1u64 << e
+            if m.k < 12 { m.k += 1 }
+            acc = acc << 1
+            held -= 1
+        } else {
+            run += acc >> (63 - e)
+            if m.k > 0 { m.k -= 1 }
+            acc = acc << (e + 1)
+            held -= e + 1
+            break
+        }
+    }
+    m.acc = acc
+    m.held = held
+    run
+}
+
+/// Runs in the queue, which is a ring.
+priv const RUNS: u64 = 2048
+
+/// Queues runs until they cover the most events that the lane's next row can take.
+@inline(never) @overflow(wrap)
+priv fn mel_ahead(mut l: Lane, coded: [u8], row: u64) {
+    let events = if row == 0 { l.qw + l.qw } else { l.qw }
+    let src = coded[l.from..l.from + l.len1]
+    while l.run + l.mel.ahead < events {
+        let run = mel_next(mut l.mel, src)
+        l.runs[l.mel.queued & (RUNS - 1)] = run.to_u32()
+        l.mel.queued += 1
+        l.mel.ahead += run + 1
+    }
+}

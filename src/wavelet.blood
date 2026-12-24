@@ -1,0 +1,205 @@
+// Inverse reversible 5/3 wavelet, one vertical step at a time, for a region whose origin is even in both
+// directions (always so for an image that starts at 0,0 and has one tile).
+//
+// OpenJPH runs each lifting step as its own pass over a line. Here both horizontal steps share one pass,
+// and so do both vertical ones, so each sample is loaded and stored fewer times.
+//
+// Samples have 16 or 32 bits. The kernels are written once for both: `n`, for narrow, is a constant by the
+// time they are compiled, and picks the lanes. Places are counted in 32-bit words of `m`, widths in samples.
+//
+// The loops check once per row that every place they touch is inside `m`. For the compiler to see that no
+// check inside the loop can fail, and leave them all out, three things matter:
+//   - a kernel works on a fresh slice, `m[0..all]`, whose length it need not load again;
+//   - places come from `place`;
+//   - the limit is not rounded: `x + 8 <= n` says enough, but if `n` is visibly a multiple of eight the
+//     compiler turns that into `x != n`, which does not.
+namespace htj2k
+
+/// How samples are held: 16-bit integers, 32-bit ones, or floats.
+priv const SMALL: u64 = 0
+priv const LARGE: u64 = 1
+priv const REAL: u64 = 2
+
+@inline(always)
+priv fn bytes_of_i32(v: simd<i32, 4>) -> simd<u8, 16> { let t: [u8; 16] = [0; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+@inline(always)
+priv fn i32_of(v: simd<u8, 16>) -> simd<i32, 4> { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.i32x4.load(t, 0) }
+
+/// `at`, once it is certain that `m` has `n` words from there on.
+@inline(always) @overflow(wrap)
+priv fn place(m: [u32], at: u64, n: u64) -> u64 {
+    let at = at & 0xffffffff
+    assert at + n <= m.len()
+    at
+}
+
+/// Four words, as bytes that any lanes can be made of.
+@inline(always)
+priv fn take(m: [u32], at: u64) -> simd<u8, 16> { bytes_of_u32(std.simd.u32x4.load_slice(m, at)) }
+@inline(always)
+priv fn give(v: simd<u8, 16>, mut m: [u32], at: u64) { std.simd.u32x4.store_slice(u32_of(v), mut m, at) }
+
+@inline(always)
+priv fn splat(x: i32, n: bool) -> simd<u8, 16> { if n { bytes_of(v8(x.to_i16())) } else { bytes_of_i32(std.simd.i32x4.splat(x)) } }
+@inline(always) @overflow(wrap)
+priv fn plus(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { bytes_of(i16_of(a) + i16_of(b)) } else { bytes_of_i32(i32_of(a) + i32_of(b)) }
+}
+@inline(always) @overflow(wrap)
+priv fn minus(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { bytes_of(i16_of(a) - i16_of(b)) } else { bytes_of_i32(i32_of(a) - i32_of(b)) }
+}
+/// Half the sum, rounded down. In 16 bits the sum itself might not fit.
+@inline(always) @overflow(wrap)
+priv fn mean(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { bytes_of(i16_of(a & b) + (i16_of(a ^ b) >> v8(1))) } else { bytes_of_i32((i32_of(a) + i32_of(b)) >> std.simd.i32x4.splat(1)) }
+}
+/// A quarter, rounded down.
+@inline(always)
+priv fn quarter(v: simd<u8, 16>, n: bool) -> simd<u8, 16> { if n { bytes_of(i16_of(v) >> v8(2)) } else { bytes_of_i32(i32_of(v) >> std.simd.i32x4.splat(2)) } }
+/// The even samples of both 5/3 steps: `low` less a quarter of what its two neighbours add up to.
+@inline(always) @overflow(wrap)
+priv fn even53(low: simd<u8, 16>, h0: simd<u8, 16>, h1: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    minus(low, quarter(plus(plus(h0, h1, n), splat(2, n), n), n), n)
+}
+/// The samples from the last one of `a` to the last but one of `b`, and from the second of `a` to the first of `b`.
+@inline(always)
+priv fn slid_back(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> { if n { std.simd.u8x16.alignr(a, b, 14) } else { std.simd.u8x16.alignr(a, b, 12) } }
+@inline(always)
+priv fn slid_on(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> { if n { std.simd.u8x16.alignr(a, b, 2) } else { std.simd.u8x16.alignr(a, b, 4) } }
+/// Interleaves the samples in the low or in the high halves of `a` and `b`.
+@inline(always)
+priv fn weave_low(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { mix(a, [0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7, 16, 16], b, [16, 16, 0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7]) }
+    else { mix(a, [0, 1, 2, 3, 16, 16, 16, 16, 4, 5, 6, 7, 16, 16, 16, 16], b, [16, 16, 16, 16, 0, 1, 2, 3, 16, 16, 16, 16, 4, 5, 6, 7]) }
+}
+@inline(always)
+priv fn weave_high(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { mix(a, [8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15, 16, 16], b, [16, 16, 8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15]) }
+    else { mix(a, [8, 9, 10, 11, 16, 16, 16, 16, 12, 13, 14, 15, 16, 16, 16, 16], b, [16, 16, 16, 16, 8, 9, 10, 11, 16, 16, 16, 16, 12, 13, 14, 15]) }
+}
+
+/// Words that hold `w` samples.
+@inline(always) @overflow(wrap)
+priv fn words(w: u64, n: bool) -> u64 { if n { (w + 1) >> 1 } else { w } }
+/// Sample `i` of the row at `at`, sign-extended.
+@inline(always) @overflow(wrap)
+priv fn get(m: [u32], at: u64, i: u64, n: bool) -> i32 {
+    if n { ((m[at + (i >> 1)] >> ((i & 1) * 16).to_u32()) << 16).to_i32() >> 16 } else { m[at + i].to_i32() }
+}
+@inline(always) @overflow(wrap)
+priv fn put(mut m: [u32], at: u64, i: u64, v: i32, n: bool) {
+    if n {
+        let s = ((i & 1) * 16).to_u32()
+        m[at + (i >> 1)] = (m[at + (i >> 1)] & ~(0xffffu32 << s)) | ((v.to_u32() & 0xffff) << s)
+    } else {
+        m[at + i] = v.to_u32()
+    }
+}
+
+/// One row of `w` samples at `out`, from the coefficients at `low` and `high`.
+/// Writes one sample past the end of either band, and up to a multiple of eight words at `out`.
+@inline(never) @overflow(wrap)
+priv fn row53(mut m: [u32], low: u64, high: u64, out: u64, w: u64, n: bool) {
+    let nh = w >> 1
+    if nh == 0 { m[out] = m[low]; return }
+    // Mirroring the bands past their ends saves the last samples from needing code of their own.
+    let from = if (w & 1) != 0 { nh - 1 } else { std.num.max(nh, 2) - 2 }
+    let (last, next) = (get(m, low, w - nh - 1, n), get(m, high, from, n))
+    put(mut m, low, w - nh, last, n)
+    put(mut m, high, nh, next, n)
+    let first = get(m, high, 0, n)
+    let all = m.len()
+    if n { line53(mut m[0..all], low, high, out, w, first, true) } else { line53(mut m[0..all], low, high, out, w, first, false) }
+}
+@inline(always) @overflow(wrap)
+priv fn line53(mut m: [u32], low: u64, high: u64, out: u64, w: u64, first: i32, n: bool) {
+    let end = (words((w + 1) >> 1, n) & 0xfffff) + 3
+    let (low0, high0) = (place(m, low, 4), place(m, high, 4))
+    let (low, high, out) = (place(m, low + 4, end), place(m, high + 4, end), place(m, out, 2 * end))
+    // The odd samples of a vector need the next even one, so they are finished a round later.
+    let h = take(m, high0)
+    let e = even53(take(m, low0), slid_back(splat(first, n), h, n), h, n)
+    let x: u64 = 0
+    while x + 4 <= end {
+        let h1 = take(m, high + x)
+        let e1 = even53(take(m, low + x), slid_back(h, h1, n), h1, n)
+        let o = plus(h, mean(e, slid_on(e, e1, n), n), n)
+        give(weave_low(e, o, n), mut m, out + 2 * x)
+        give(weave_high(e, o, n), mut m, out + 2 * x + 4)
+        h = h1
+        e = e1
+        x += 4
+    }
+}
+
+/// Both vertical steps for four words: see `column53`.
+@inline(always) @overflow(wrap)
+priv fn lift53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, n: bool) {
+    let h0 = take(m, above)
+    let e = even53(take(m, r), h0, take(m, below), n)
+    let o = plus(h0, mean(take(m, prev), e, n), n)
+    give(e, mut m, r)
+    give(o, mut m, above)
+}
+/// Both vertical steps: finishes the even row at `r` and the odd row `above` it. `prev` is the finished even
+/// row above that, and `below` the high-pass row under `r`, or its mirror image.
+@inline(never)
+priv fn column53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, size: u64, n: bool) {
+    let all = m.len()
+    if n { columns53(mut m[0..all], prev, above, r, below, size, true) } else { columns53(mut m[0..all], prev, above, r, below, size, false) }
+}
+@inline(always) @overflow(wrap)
+priv fn columns53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, size: u64, n: bool) {
+    let end = (size & 0xfffff) + 7
+    let (prev, above, r, below) = (place(m, prev, end), place(m, above, end), place(m, r, end), place(m, below, end))
+    let x: u64 = 0
+    while x + 8 <= end {
+        lift53(mut m, prev + x, above + x, r + x, below + x, n)
+        lift53(mut m, prev + x + 4, above + x + 4, r + x + 4, below + x + 4, n)
+        x += 8
+    }
+}
+
+/// Finishes an odd row at the bottom edge: both its neighbours are the even row `by`.
+@inline(never) @overflow(wrap)
+priv fn bottom53(mut m: [u32], r: u64, by: u64, size: u64, n: bool) {
+    for i in 0u64..(size + 3) >> 2 {
+        let v = plus(take(m, r + 4 * i), take(m, by + 4 * i), n)
+        give(v, mut m, r + 4 * i)
+    }
+}
+
+/// Where rows of an image are kept: the last `turn` of them, in turn, or all if `turn` is large enough.
+@derive(Copy)
+priv struct Ring { at: u64, pitch: u64, turn: u64 }
+@inline(always) @overflow(wrap)
+priv fn row_at(o: Ring, y: u64) -> u64 { o.at + (y % o.turn) * o.pitch }
+
+/// Step `k` of one level: brings in rows `2k` and `2k + 1` of an image of `w` by `h`, and finishes rows `2k - 1`
+/// and `2k`. `low` and `high` are the places of row `k` of LL and of HL. LH and HH follow HL, `bank` words apart.
+/// The ring needs four rows, each with room for `w` rounded up to a multiple of eight words, and one sample more.
+@overflow(wrap)
+priv fn step53(mut m: [u32], low: u64, high: u64, bank: u64, o: Ring, k: u64, w: u64, h: u64, n: bool) {
+    let y = 2 * k
+    let size = words(w, n)
+    if y < h { row53(mut m, low, high, row_at(o, y), w, n) }
+    if y + 1 < h { row53(mut m, high + bank, high + 2 * bank, row_at(o, y + 1), w, n) }
+    if h == 1 { return }
+    if y >= h {
+        bottom53(mut m, row_at(o, y - 1), row_at(o, y - 2), size, n)
+        return
+    }
+    // Above the first row lies the mirror image of the one below it. Rows 2 and 3 are still free for that.
+    if k == 0 { row53(mut m, high + bank, high + 2 * bank, row_at(o, 3), w, n) }
+    let (prev, above) = if k == 0 { (row_at(o, 2), row_at(o, 3)) } else { (row_at(o, y - 2), row_at(o, y - 1)) }
+    column53(mut m, prev, above, row_at(o, y), if y + 1 < h { row_at(o, y + 1) } else { above }, size, n)
+}
+
+/// Rebuilds a whole image at `out` from the four bands, for the tests. The bands share a stride, and the last
+/// three are equally far apart. The image has room for at least four rows.
+@overflow(wrap)
+priv fn level53(mut m: [u32], ll: u64, hl: u64, lh: u64, band_stride: u64, w: u64, h: u64, out: u64, stride: u64, n: bool) {
+    let o = Ring { at: out, pitch: stride, turn: std.num.max(h, 4) }
+    for k in 0u64..(h >> 1) + 1 { step53(mut m, ll + k * band_stride, hl + k * band_stride, lh - hl, o, k, w, h, n) }
+}

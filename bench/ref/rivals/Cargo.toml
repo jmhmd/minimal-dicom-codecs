@@ -1,0 +1,26 @@
+[package]
+name = "rivals"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# One at a time: each is a library of its own with the same interface. See scripts/build-rivals.sh.
+[features]
+prime = ["dep:primejpeg"]
+j2k = ["dep:j2k"]
+ndic = ["dep:ndic-codestream"]
+
+[dependencies]
+primejpeg = { path = "../../../.tools/refs/PrimeJPEG/crates/primejpeg", optional = true }
+j2k = { path = "../../../.tools/refs/j2k/crates/j2k", optional = true }
+ndic-codestream = { path = "../../../.tools/refs/nd-image-codecs/crates/ndic-codestream", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -1,0 +1,9 @@
+/// HTJ2K (ITU-T T.814) decoder: code blocks, wavelets and whole frames. No capabilities, no `std.Unsafe`.
+Package {
+    name: "htj2k"
+    version: "0.0.1"
+    toolchain: "0.0.22"
+    caps: []
+    test_caps: [.Fs, .Env]
+    ffi: Ffi { symbols: ["hb_*"] }
+}

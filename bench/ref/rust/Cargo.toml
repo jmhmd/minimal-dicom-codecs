@@ -1,0 +1,17 @@
+[package]
+name = "ref_rust"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+htj2k = { path = "../../../.tools/refs/htj2k-rs" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

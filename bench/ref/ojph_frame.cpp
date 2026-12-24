@@ -1,0 +1,35 @@
+// Whole-frame decode with OpenJPH, the way its JavaScript wrappers use it: interleaved 8- or 16-bit samples.
+// The other wrappers for whole frames, here and in rivals/, have the same interface.
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+#include "ojph_arch.h"
+#include "ojph_codestream.h"
+#include "ojph_file.h"
+#include "ojph_mem.h"
+#include "ojph_params.h"
+#include "pack.h"
+#define API extern "C" __attribute__((used, visibility("default")))
+API void* c_alloc(size_t n) { return aligned_alloc(64, (n + 63) & ~(size_t)63); }
+// Decodes at the full size, or with width and height halved `reduce` times.
+// info: width, height, components, depth, signed. Returns 0, or 1 on an error, 2 if `out` is too small.
+API int c_frame(const uint8_t* data, uint32_t len, uint8_t* out, uint32_t room, uint32_t* info, uint32_t reduce) {
+  try {
+    ojph::mem_infile file; file.open(data, len);
+    ojph::codestream cs; cs.read_headers(&file);
+    if (reduce) cs.restrict_input_resolution(reduce, reduce);
+    ojph::param_siz siz = cs.access_siz();
+    const uint32_t w = siz.get_recon_width(0), h = siz.get_recon_height(0), n = siz.get_num_components();
+    const uint32_t depth = siz.get_bit_depth(0); const bool sign = siz.is_signed(0);
+    info[0] = w; info[1] = h; info[2] = n; info[3] = depth; info[4] = sign;
+    if ((uint64_t)w * h * n * (depth > 8 ? 2 : 1) > room || depth > 16) return 2;
+    cs.set_planar(false); cs.create();
+    // A line is only valid until the next one of its component.
+    std::vector<const int32_t*> rows(n);
+    for (uint32_t y = 0; y < h; ++y) {
+      for (uint32_t k = 0; k < n; ++k) { uint32_t c; const int32_t* p = cs.pull(c)->i32; rows[c] = p; }
+      pack_image_row(rows.data(), n, w, depth, sign, y, out);
+    }
+    cs.close(); return 0;
+  } catch (...) { return 1; }
+}

@@ -1,0 +1,127 @@
+// SigProp and MagRef passes: one extra bit-plane below the cleanup pass, in four-row stripes.
+namespace htj2k
+
+/// Unvisited neighbours a newly significant sample wakes, by row within the stripe column.
+priv const WAKES: [u32; 4] = [0x32, 0x74, 0xe8, 0xc0]
+
+/// The samples of a 4x4 group that lie inside the block.
+@inline(always) @overflow(wrap)
+priv fn inside(x: u64, y: u64, w: u64, h: u64) -> u32 {
+    let rows: u32 = if h - y >= 4 { 0xffff } else { 0x1111 * ((1u32 << (h - y).to_u32()) - 1) }
+    if w - x >= 4 { rows } else { rows & ((1u32 << (4 * (w - x)).to_u32()) - 1) }
+}
+
+@inline(never) @overflow(wrap)
+priv fn refine(mut l: Lane, coded: [u8], mut out: [u32]) {
+    let groups = (l.width + 3) >> 2
+    let sigma_stride = groups + 1
+    let stripes = (l.height + 3) >> 2
+    // An empty column on the right and an empty stripe below.
+    for s in 0u64..stripes { l.sigma[(s * sigma_stride + groups) & 2047] = 0 }
+    for g in 0u64..sigma_stride { l.sigma[(stripes * sigma_stride + g) & 2047] = 0 }
+
+    let from = l.from + l.len1
+    let src = coded[from..from + l.len2]
+    let end = unstuff_forward(src, mut l.fwd, 0)
+    sig_prop(l, end, mut out)
+    if l.passes > 2 {
+        end = unstuff_backward(src, src.len(), src.len(), 0, 0, true, mut l.back)
+        mag_ref(l, end, mut out)
+    }
+    // Drop the fraction, towards zero.
+    for y in 0u64..l.height {
+        for x in 0u64..l.width {
+            let at = l.to + y * l.stride + x
+            let v = out[at].to_i32()
+            out[at] = if v < 0 { 0 - ((0 - v).to_u32() >> l.down.to_u32()) } else { v.to_u32() >> l.down.to_u32() }
+        }
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn sig_prop(l: Lane, end: u64, mut out: [u32]) {
+    let (w, h, stride, to) = (l.width, l.height, l.stride, l.to)
+    let val = 3u32 << (28 - l.missing_msbs).to_u32()
+    let sigma_stride = ((w + 3) >> 2) + 1
+    let above: [u32; 264] = [0; 264]
+    // The flat stream starts at its second byte.
+    let pos: u64 = 8
+    let y: u64 = 0
+    while y < h {
+        let base = (y >> 2) * sigma_stride
+        let prev: u32 = 0
+        let x: u64 = 0
+        while x < w {
+            let g = (x >> 2) & 255
+            let here = (base + g) & 2047
+            let under = (here + sigma_stride) & 2047
+            let cs = l.sigma[here] | (l.sigma[(here + 1) & 2047] << 16)
+            let up = above[g] | (above[g + 1] << 16)
+            let edge = (up & 0x88888888) >> 3
+            if l.stripe_causal == 0 {
+                edge |= ((l.sigma[under] | (l.sigma[(under + 1) & 2047] << 16)) & 0x11111111) << 3
+            }
+            let near = cs | ((cs & 0x77777777) << 1) | ((cs & 0xeeeeeeee) >> 1) | edge
+            near = near | (near << 4) | (near >> 4) | (prev >> 12)
+            let free = inside(x, y, w, h) & ~cs
+            let pending = near & free
+            let fresh: u32 = 0
+            if pending != 0 {
+                let bits = (std.bytes.load_u64_le(l.fwd, std.num.min(pos >> 3, end) & (FLAT - 1)) >> (pos & 7)).to_u32()
+                let left = bits
+                while pending != 0 {
+                    let n = pending.trailing_zeros()
+                    pending &= pending - 1
+                    if (left & 1) != 0 {
+                        fresh |= 1u32 << n
+                        pending |= (WAKES[(n & 3).to_u64()] << (n & 12)) & free
+                    }
+                    left = left >> 1
+                    pos += 1
+                }
+                let todo = fresh
+                while todo != 0 {
+                    let n = todo.trailing_zeros().to_u64()
+                    todo &= todo - 1
+                    out[to + (y + (n & 3)) * stride + x + (n >> 2)] = if (left & 1) != 0 { 0 - val } else { val }
+                    left = left >> 1
+                    pos += 1
+                }
+            }
+            let now = fresh | (cs & 0xffff)
+            above[g] = now
+            prev = (now | ((now & 0x7777) << 1) | ((now & 0xeeee) >> 1) | edge) & 0xf000
+            x += 4
+        }
+        y += 4
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn mag_ref(l: Lane, end: u64, mut out: [u32]) {
+    let (w, h, stride, to) = (l.width, l.height, l.stride, l.to)
+    let half = 1u32 << (28 - l.missing_msbs).to_u32()
+    let sigma_stride = ((w + 3) >> 2) + 1
+    let pos: u64 = 0
+    let y: u64 = 0
+    while y < h {
+        let base = (y >> 2) * sigma_stride
+        let x: u64 = 0
+        while x < w {
+            let todo = l.sigma[(base + (x >> 2)) & 2047] & inside(x, y, w, h)
+            let bits = (std.bytes.load_u64_le(l.back, std.num.min(pos >> 3, end) & (VFLAT - 1)) >> (pos & 7)).to_u32()
+            pos += todo.popcount().to_u64()
+            while todo != 0 {
+                let n = todo.trailing_zeros().to_u64()
+                todo &= todo - 1
+                // Move the bin centre: down half a bin for a zero bit, up for a one.
+                let at = to + (y + (n & 3)) * stride + x + (n >> 2)
+                let grow = (bits & 1) == (out[at] >> 31 ^ 1)
+                out[at] = if grow { out[at] + half } else { out[at] - half }
+                bits = bits >> 1
+            }
+            x += 4
+        }
+        y += 4
+    }
+}
