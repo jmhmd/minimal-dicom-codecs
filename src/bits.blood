@@ -64,7 +64,8 @@ priv fn unstuff_forward(src: [u8], mut dst: [u8; 16448], fill: u8) -> u64 {
 /// Unstuffs a backward stream (VLC, MagRef) that ends just before `end` and has `size` bytes.
 /// Reading towards lower addresses, a byte whose low seven bits are all ones carries only those
 /// seven when the byte before it was above `0x8f`. `acc`/`held` seed the output with bits already
-/// taken. The result is an ordinary forward, little-endian bit stream, zero-padded.
+/// taken. The result is an ordinary forward, little-endian bit stream, zero-padded. It starts 8 bytes in, and the number
+/// returned is where it ends.
 @overflow(wrap)
 priv fn unstuff_backward(
     src: [u8], end: u64, size: u64, seed: u64, seed_bits: u64, seed_high: bool, mut dst: [u8; 4160],
@@ -74,7 +75,7 @@ priv fn unstuff_backward(
     let high = seed_high
     let at = end
     let left = size
-    let out: u64 = 0
+    let out: u64 = 8
     while left > 0 && out < VFLAT - 8 {
         if left >= 8 {
             let w = std.bytes.load_u64_le(src, at - 8).swap_bytes()

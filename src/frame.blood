@@ -114,6 +114,8 @@ pub struct Decoder {
     priv top: u64
     /// What one unit of each band is worth, for the lossy path: four bands for each resolution and component.
     priv steps: [f32; 528]
+    /// See `REALS`.
+    priv reals: [f32; 9]
     /// Blocks waiting to be decoded, and the band of each: four times its resolution, plus its kind.
     priv list: [u32; 384]
     priv owner: [u8; 32]
@@ -324,7 +326,7 @@ priv fn lay_out(mut f: Decoder) {
         // Room for two mirrored samples after each row, and for the four that a block four wide spills.
         let stride = (lw + f.hd.spill + 9) & ~7u64
         let bank = stride * ((std.num.min(1u64 << ycb, lh) + 1) & ~1u64)
-        // Two mirrored samples here too, and four that `row97` writes before the next row.
+        // Two mirrored samples here too, and `SHIFT` that `row97` writes before the next row.
         let pitch = (w + 21) & ~15u64
         f.levels[r] = Level {
             w, h, rows: lh, xcb, ycb, across, down, table, bands, stride, bank, ring: rings, pitch, done: 0, loaded: 0, peak: 0, top: [0; 4],
@@ -342,13 +344,15 @@ priv fn lay_out(mut f: Decoder) {
     f.blocks_each = table
     f.rings_each = rings
     f.bands_each = bands
-    f.low = comps * table * ENTRY
+    // Rows of samples have to lie at multiples of 16 bytes to be fast, see `SHIFT`.
+    f.low = (comps * table * ENTRY + 3) & ~3u64
     f.rings = f.low + comps * f.levels[0].bank
     // The block decoder wants a whole row of room after the start of a block, and the wavelet a little more.
     let end = f.rings + comps * (rings + bands) + f.levels[f.top].pitch + 32
     f.need = std.num.max(end, f.low + tree)
     f.narrow = if f.top == 0 { 0 } else { 1 }
     f.narrow_rings = f.narrow * f.hd.reversible
+    f.reals = REALS
     f.over = 0
     f.queued = 0
     f.next = 0
@@ -543,7 +547,7 @@ priv fn read_packets(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError }
 priv fn ring_of(f: Decoder, c: u64, r: u64) -> Ring {
     let n = f.narrow_rings
     Ring {
-        at: f.rings + ((c * f.rings_each + f.levels[r].ring) >> n), pitch: f.levels[r].pitch >> n,
+        at: f.rings + ((c * f.rings_each + f.levels[r].ring) >> n) + (if f.hd.reversible == 1 { 0 } else { SHIFT }), pitch: f.levels[r].pitch >> n,
         turn: if r == 0 { 1 } else if f.hd.reversible == 1 { 4 } else { 6 },
     }
 }
@@ -566,7 +570,7 @@ priv fn widen_all(mut f: Decoder, mut m: [u32]) {
     while x > 0 {
         x -= 8
         let t: [u8; 32] = [0; 32]
-        std.simd.i32x8.store(std.simd.i32x8.widen_i16(i16_of(take(m, from + (x >> 1)))), mut t, 0)
+        std.simd.i32x8.store(std.simd.i32x8.widen_i16(i16_of(bytes_of_u32(std.simd.u32x4.load_slice(m, from + (x >> 1))))), mut t, 0)
         std.simd.u32x8.store_slice(std.simd.u32x8.load(t, 0), mut m, from + x)
     }
     f.narrow = 0
@@ -653,18 +657,16 @@ priv fn refill(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
 @inline(never) @overflow(wrap)
 priv fn peak_of(m: [u32], at: u64, w: u64) -> u32 {
     let (lo, hi) = (v8(0), v8(0))
-    let end = (w & 0xfffff) >> 1
-    let at = place(m, at, end + 1)
-    let x: u64 = 0
-    while x + 4 <= end {
-        let v = i16_of(take(m, at + x))
+    let rounds = (w & 0xfffff) >> 3
+    assert at <= m.len() && 4 * rounds <= m.len() - at
+    for i in 0u64..rounds {
+        let v = i16_of(bytes_of_u32(std.simd.u32x4.load_slice(m, at + 4 * i)))
         lo = std.simd.i16x8.min(lo, v)
         hi = std.simd.i16x8.max(hi, v)
-        x += 4
     }
     let (a, b, peak) = (hi.to_array(), lo.to_array(), 0i32)
     for i in 0u64..8 { peak = std.num.max(peak, std.num.max(a[i].to_i32(), 0 - b[i].to_i32())) }
-    for i in 2 * x..w {
+    for i in 8 * rounds..w {
         let v = get(m, at, i, true)
         peak = std.num.max(peak, if v < 0 { 0 - v } else { v })
     }
@@ -744,7 +746,7 @@ priv fn step(mut f: Decoder, d: [u8], mut m: [u32], r: u64) fails { FrameError }
             step53(mut m, low, high, bank, ring, k, w, h, n)
         } else {
             let s = (c * 33 + r) * 4
-            step97(mut m, low, high, bank, ring, k, w, h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], n)
+            step97(mut m, low, high, bank, ring, k, w, h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], f.reals, n)
         }
     }
     f.levels[r].done = k + 1
@@ -752,31 +754,31 @@ priv fn step(mut f: Decoder, d: [u8], mut m: [u32], r: u64) fails { FrameError }
 
 /// Undoes the colour transform for one vector of pixels.
 @inline(always) @overflow(wrap)
-priv fn unmix(l: simd<u8, 16>, u: simd<u8, 16>, v: simd<u8, 16>, kind: u64) -> (simd<u8, 16>, simd<u8, 16>, simd<u8, 16>) {
+priv fn unmix(p: Four, reals: [f32; 9], kind: u64) -> Four {
     if kind != REAL {
         let n = kind == SMALL
-        let g = minus(l, quarter(plus(u, v, n), n), n)
-        return (plus(v, g, n), g, plus(u, g, n))
+        let g = minus(p.a, quarter(plus(p.b, p.c, n), n), n)
+        return Four { a: plus(p.c, g, n), b: g, c: plus(p.b, g, n), d: p.d }
     }
-    let (l, u, v) = (f32_of(l), f32_of(u), f32_of(v))
-    let g = l - v * std.simd.f32x4.splat(0.714136286) - u * std.simd.f32x4.splat(0.344136286)
-    (bytes_of_f32(l + v * std.simd.f32x4.splat(1.402)), bytes_of_f32(g), bytes_of_f32(l + u * std.simd.f32x4.splat(1.772)))
+    let (l, u, v) = (f32_of(p.a), f32_of(p.b), f32_of(p.c))
+    let g = add_mul(add_mul(l, v, reals[5]), u, reals[6])
+    Four { a: bytes_of_f32(add_mul(l, v, reals[4])), b: bytes_of_f32(g), c: bytes_of_f32(add_mul(l, u, reals[7])), d: p.d }
 }
-/// Clamps one vector of samples. The low 16 bits of each are then right: floats are rounded by adding 1.5 * 2^23,
-/// which leaves the nearest integer there.
+/// Clamps one vector of samples. The low 16 bits of each are then right: floats are rounded by adding 1.5 * 2^23, which leaves the
+/// nearest integer there. `lo` and `hi` have had the same added, and bits of floats, taken as integers, are in the order of the floats.
 @inline(always)
-priv fn settle(v: simd<u8, 16>, lo: simd<u8, 16>, hi: simd<u8, 16>, kind: u64) -> simd<i16, 8> {
-    if kind == SMALL { return std.simd.i16x8.max(std.simd.i16x8.min(i16_of(v), i16_of(hi)), i16_of(lo)) }
-    if kind == LARGE { return i16_of(bytes_of_i32(std.simd.i32x4.max(std.simd.i32x4.min(i32_of(v), i32_of(hi)), i32_of(lo)))) }
-    i16_of(bytes_of_f32(std.simd.f32x4.max(std.simd.f32x4.min(f32_of(v), f32_of(hi)), f32_of(lo)) + std.simd.f32x4.splat(12582912.0)))
+priv fn settle(v: simd<u8, 16>, k: Limits, kind: u64) -> simd<i16, 8> {
+    if kind == SMALL { return std.simd.i16x8.max(std.simd.i16x8.min(i16_of(v), i16_of(k.hi)), i16_of(k.lo)) }
+    let v = if kind == LARGE { i32_of(v) } else { i32_of(bytes_of_f32(f32_of(v) + std.simd.f32x4.splat(k.reals[8]))) }
+    i16_of(bytes_of_i32(std.simd.i32x4.max(std.simd.i32x4.min(v, i32_of(k.hi)), i32_of(k.lo))))
 }
 
 /// What `pack` needs to know.
 @derive(Copy)
-priv struct Pixels { at: [u64; 4], from: u64, end: u64, comps: u64, bytes: u64, colour: bool, lo: i32, hi: i32, lift: i16 }
+priv struct Pixels { at: [u64; 4], from: u64, end: u64, comps: u64, bytes: u64, colour: bool, lo: i32, hi: i32, lift: i16, reals: [f32; 9] }
 
 /// Turns pixels `from` to `end` of a finished row into bytes at the start of `out`: undoes the colour transform, clamps,
-/// shifts and interleaves. It takes eight pixels at a time, so it writes up to seven too many, and eight bytes more.
+/// shifts and interleaves. It takes eight pixels at a time, so it writes up to seven too many.
 @inline(never)
 priv fn pack(m: [u32], p: Pixels, mut out: [u8], kind: u64) {
     let all = m.len()
@@ -784,71 +786,188 @@ priv fn pack(m: [u32], p: Pixels, mut out: [u8], kind: u64) {
 }
 @inline(always) @overflow(wrap)
 priv fn packs(m: [u32], p: Pixels, mut out: [u8], kind: u64) {
-    let size = p.comps * p.bytes
-    // Words for eight samples.
-    let step: u64 = if kind == SMALL { 4 } else { 8 }
     let (lo, hi) = if kind == SMALL {
         (splat(std.num.max(p.lo, -32768), true), splat(std.num.min(p.hi, 32767), true))
     } else if kind == LARGE {
         (splat(p.lo, false), splat(p.hi, false))
     } else {
-        (bytes_of_f32(std.simd.f32x4.splat(p.lo.to_f32())), bytes_of_f32(std.simd.f32x4.splat(p.hi.to_f32())))
+        (bytes_of_f32(std.simd.f32x4.splat(p.lo.to_f32() + p.reals[8])), bytes_of_f32(std.simd.f32x4.splat(p.hi.to_f32() + p.reals[8])))
     }
-    let lift = v8(p.lift)
-    let n = (words(p.end, kind == SMALL) & 0xfffff) + step - 1
-    let (r0, r1, r2, r3) = (place(m, p.at[0], n), place(m, p.at[1], n), place(m, p.at[2], n), place(m, p.at[3], n))
-    let i = if kind == SMALL { p.from >> 1 } else { p.from }
+    let k = Limits { lo, hi, lift: v8(p.lift), reals: p.reals }
+    let rounds = (((p.end - p.from) & 0xfffff) + 7) >> 3
+    // Eight samples take four words or eight.
+    let from = if kind == SMALL { p.from >> 1 } else { p.from }
+    let (r0, r1, r2, r3) = (p.at[0] + from, p.at[1] + from, p.at[2] + from, p.at[3] + from)
+    if p.comps == 1 {
+        if kind == SMALL { grey16(m, r0, rounds, p.bytes, k, mut out) } else { grey32(m, r0, rounds, p.bytes, k, mut out, kind) }
+        return
+    }
+    if NATIVE && p.comps == 3 {
+        colours(m, [r0, r1, r2], rounds, p, k, mut out, kind)
+        return
+    }
+    let size = p.comps * p.bytes
     let to: u64 = 0
-    while i + step <= n {
-        // The second half of eight samples, if they take two vectors.
-        let j = i + step - 4
-        let (a, a1) = (take(m, r0 + i), take(m, r0 + j))
-        if p.comps == 1 {
-            let v = together(settle(a, lo, hi, kind), settle(a1, lo, hi, kind), kind) + lift
-            std.simd.u8x16.store_slice(if p.bytes == 1 { tight(v) } else { bytes_of(v) }, mut out, to)
-        } else {
-            let (b, b1, c, c1) = (take(m, r1 + i), take(m, r1 + j), take(m, r2 + i), take(m, r2 + j))
-            if p.colour {
-                let (t, t1) = (unmix(a, b, c, kind), unmix(a1, b1, c1, kind))
-                a = t.0
-                b = t.1
-                c = t.2
-                a1 = t1.0
-                b1 = t1.1
-                c1 = t1.2
+    if kind == SMALL {
+        assert r0 <= m.len() && 4 * rounds <= m.len() - r0 && r1 <= m.len() && 4 * rounds <= m.len() - r1
+        assert r2 <= m.len() && 4 * rounds <= m.len() - r2 && r3 <= m.len() && 4 * rounds <= m.len() - r3
+        for i in 0u64..rounds {
+            let v = Four {
+                a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 4 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 4 * i)),
+                c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 4 * i)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 4 * i)),
             }
-            let v0 = together(settle(a, lo, hi, kind), settle(a1, lo, hi, kind), kind) + lift
-            let v1 = together(settle(b, lo, hi, kind), settle(b1, lo, hi, kind), kind) + lift
-            let v2 = together(settle(c, lo, hi, kind), settle(c1, lo, hi, kind), kind) + lift
-            if size == 3 {
-                let ab = bytes_of((v0 & v8(255)) | (v1 << v8(8)))
-                std.simd.u8x16.store_slice(mix(ab, [0, 1, 16, 2, 3, 16, 4, 5, 16, 6, 7, 16, 8, 9, 16, 10], bytes_of(v2), [16, 16, 0, 16, 16, 2, 16, 16, 4, 16, 16, 6, 16, 16, 8, 16]), mut out, to)
-                std.simd.u8x16.store_slice(mix(ab, [11, 16, 12, 13, 16, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16], bytes_of(v2), [16, 10, 16, 16, 12, 16, 16, 14, 16, 16, 16, 16, 16, 16, 16, 16]), mut out, to + 16)
-            } else if size == 6 {
-                triples(bytes_of(v0), bytes_of(v1), bytes_of(v2), mut out[to..to + 48])
-            } else {
-                let v3 = together(settle(take(m, r3 + i), lo, hi, kind), settle(take(m, r3 + j), lo, hi, kind), kind) + lift
-                scatter([v0.to_array(), v1.to_array(), v2.to_array(), v3.to_array()], size, p.bytes, mut out[to..to + 8 * size])
-            }
+            mingle(v, v, k, p, mut out[to..to + 8 * size], kind)
+            to += 8 * size
         }
-        i += step
+        return
+    }
+    assert r0 <= m.len() && 8 * rounds <= m.len() - r0 && r1 <= m.len() && 8 * rounds <= m.len() - r1
+    assert r2 <= m.len() && 8 * rounds <= m.len() - r2 && r3 <= m.len() && 8 * rounds <= m.len() - r3
+    for i in 0u64..rounds {
+        let v = Four {
+            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i)),
+            c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 8 * i)),
+        }
+        let w = Four {
+            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)),
+            c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 8 * i + 4)),
+        }
+        mingle(v, w, k, p, mut out[to..to + 8 * size], kind)
         to += 8 * size
     }
 }
-/// Eight samples in 16-bit lanes, from one vector or from two.
+/// The range of samples and what to add to them, in every lane, and `REALS`.
+@derive(Copy)
+priv struct Limits { lo: simd<u8, 16>, hi: simd<u8, 16>, lift: simd<i16, 8>, reals: [f32; 9] }
+/// One vector of samples of each component.
+@derive(Copy)
+priv struct Four { a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16> }
+/// Eight pixels of two to four components, from the samples in `v`, and in `w` if they take two vectors.
 @inline(always)
-priv fn together(a: simd<i16, 8>, b: simd<i16, 8>, kind: u64) -> simd<i16, 8> { if kind == SMALL { a } else { i16_of(tops(a, b)) } }
+priv fn mingle(v: Four, w: Four, k: Limits, p: Pixels, mut out: [u8], kind: u64) {
+    let (v, w) = if p.colour { (unmix(v, k.reals, kind), unmix(w, k.reals, kind)) } else { (v, w) }
+    let (a, b, c) = (ready(v.a, w.a, k, kind), ready(v.b, w.b, k, kind), ready(v.c, w.c, k, kind))
+    if out.len() == 24 {
+        // Sixteen bytes, and the last eight again with eight before them. Two samples are joined by a shift, not by a shuffle:
+        // seeing a shuffle of three vectors, the compiler would move the bytes one by one.
+        let ab = bytes_of((i16_of(a) & v8(255)) | (i16_of(b) << v8(8)))
+        std.simd.u8x16.store_slice(shuffle(ab, c, [0, 1, 16, 2, 3, 18, 4, 5, 20, 6, 7, 22, 8, 9, 24, 10]), mut out, 0)
+        std.simd.u8x16.store_slice(shuffle(ab, c, [20, 6, 7, 22, 8, 9, 24, 10, 11, 26, 12, 13, 28, 14, 15, 30]), mut out, 8)
+    } else if out.len() == 48 {
+        triples(a, b, c, mut out)
+    } else {
+        scatter([i16_of(a).to_array(), i16_of(b).to_array(), i16_of(c).to_array(), i16_of(ready(v.d, w.d, k, kind)).to_array()], p.comps * p.bytes, p.bytes, mut out)
+    }
+}
 /// The low bytes of eight lanes.
 @inline(always)
-priv fn tight(v: simd<i16, 8>) -> simd<u8, 16> { mix(bytes_of(v), [0, 2, 4, 6, 8, 10, 12, 14, 16, 16, 16, 16, 16, 16, 16, 16], bytes_of(v), [16; 16]) }
+priv fn tight(v: simd<u8, 16>) -> u64 { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(shuffle(v, v, [0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14]), mut t, 0); std.bytes.load_u64_le(t, 0) }
+/// `pack` for one component of 16-bit samples.
+@inline(always) @overflow(wrap)
+priv fn grey16(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [u8]) {
+    let rounds = rounds & 0xfffff
+    assert at <= m.len() && 4 * rounds <= m.len() - at && 8 * rounds <= out.len()
+    if bytes == 1 {
+        for i in 0u64..rounds {
+            let v = bytes_of_u32(std.simd.u32x4.load_slice(m, at + 4 * i))
+            std.bytes.store_u64_le_slice(mut out, 8 * i, tight(ready(v, v, k, SMALL)))
+        }
+        return
+    }
+    assert 16 * rounds <= out.len()
+    for i in 0u64..rounds {
+        let v = bytes_of_u32(std.simd.u32x4.load_slice(m, at + 4 * i))
+        std.simd.u8x16.store_slice(ready(v, v, k, SMALL), mut out, 16 * i)
+    }
+}
+/// The same for 32-bit integers or floats.
+@inline(always) @overflow(wrap)
+priv fn grey32(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [u8], kind: u64) {
+    let rounds = rounds & 0xfffff
+    assert at <= m.len() && 8 * rounds <= m.len() - at && 8 * rounds <= out.len()
+    if bytes == 1 {
+        for i in 0u64..rounds {
+            let v = ready(bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i)), bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i + 4)), k, kind)
+            std.bytes.store_u64_le_slice(mut out, 8 * i, tight(v))
+        }
+        return
+    }
+    assert 16 * rounds <= out.len()
+    for i in 0u64..rounds {
+        let v = ready(bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i)), bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i + 4)), k, kind)
+        std.simd.u8x16.store_slice(v, mut out, 16 * i)
+    }
+}
+/// Eight samples of 16 bits, clamped and moved, from one vector or from two.
+@inline(always) @overflow(wrap)
+priv fn ready(a: simd<u8, 16>, b: simd<u8, 16>, k: Limits, kind: u64) -> simd<u8, 16> {
+    let v = settle(a, k, kind)
+    bytes_of((if kind == SMALL { v } else { i16_of(tops(v, settle(b, k, kind))) }) + k.lift)
+}
+/// `pack` for three components in native builds. ARM processors interleave three vectors in one instruction. The compiler uses it for
+/// a plain loop over three arrays, so finished samples go through some, 64 of each component at a time.
+@inline(always) @overflow(wrap)
+priv fn colours(m: [u32], at: [u64; 3], rounds: u64, p: Pixels, k: Limits, mut out: [u8], kind: u64) {
+    let (a, b, c): ([i16; 64], [i16; 64], [i16; 64]) = ([0; 64], [0; 64], [0; 64])
+    let each: u64 = if kind == SMALL { 4 } else { 8 }
+    let i: u64 = 0
+    while i < rounds {
+        let some = std.num.min(rounds - i, 8)
+        let (from, end) = (each * i, each * (i + some))
+        strip(m[at[0] + from..at[0] + end], m[at[1] + from..at[1] + end], m[at[2] + from..at[2] + end], some, p.colour, k, mut a, mut b, mut c, kind)
+        if p.bytes == 1 { mesh8(a, b, c, 8 * some, mut out[24 * i..24 * (i + some)]) } else { mesh16(a, b, c, 8 * some, mut out[48 * i..48 * (i + some)]) }
+        i += some
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn strip(u: [u32], v: [u32], w: [u32], rounds: u64, colour: bool, k: Limits, mut a: [i16; 64], mut b: [i16; 64], mut c: [i16; 64], kind: u64) {
+    let n = if kind == SMALL { 4 * rounds } else { 8 * rounds }
+    assert rounds <= 8 && n <= u.len() && n <= v.len() && n <= w.len()
+    for i in 0u64..rounds {
+        let (x, y) = if kind == SMALL { (4 * i, 4 * i) } else { (8 * i, 8 * i + 4) }
+        let s = Four {
+            a: bytes_of_u32(std.simd.u32x4.load_slice(u, x)), b: bytes_of_u32(std.simd.u32x4.load_slice(v, x)), c: bytes_of_u32(std.simd.u32x4.load_slice(w, x)), d: v16(0),
+        }
+        let t = Four {
+            a: bytes_of_u32(std.simd.u32x4.load_slice(u, y)), b: bytes_of_u32(std.simd.u32x4.load_slice(v, y)), c: bytes_of_u32(std.simd.u32x4.load_slice(w, y)), d: v16(0),
+        }
+        let (s, t) = if colour { (unmix(s, k.reals, kind), unmix(t, k.reals, kind)) } else { (s, t) }
+        std.simd.i16x8.store_slice(i16_of(ready(s.a, t.a, k, kind)), mut a, 8 * i)
+        std.simd.i16x8.store_slice(i16_of(ready(s.b, t.b, k, kind)), mut b, 8 * i)
+        std.simd.i16x8.store_slice(i16_of(ready(s.c, t.c, k, kind)), mut c, 8 * i)
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn mesh8(a: [i16; 64], b: [i16; 64], c: [i16; 64], n: u64, mut out: [u8]) {
+    assert n <= 64 && 3 * n <= out.len()
+    for x in 0u64..n {
+        out[3 * x] = a[x].to_u8()
+        out[3 * x + 1] = b[x].to_u8()
+        out[3 * x + 2] = c[x].to_u8()
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn mesh16(a: [i16; 64], b: [i16; 64], c: [i16; 64], n: u64, mut out: [u8]) {
+    assert n <= 64 && 6 * n <= out.len()
+    for x in 0u64..n {
+        std.bytes.store_u16_le_slice(mut out, 6 * x, a[x].to_u16())
+        std.bytes.store_u16_le_slice(mut out, 6 * x + 2, b[x].to_u16())
+        std.bytes.store_u16_le_slice(mut out, 6 * x + 4, c[x].to_u16())
+    }
+}
+/// Bytes picked from two vectors, by the places 0 to 15 in each; 16 gives a zero. Unlike with `shuffle`, the compiler never sees
+/// through several of these at once.
+@inline(always)
+priv fn mix(a: simd<u8, 16>, at_a: [u8; 16], b: simd<u8, 16>, at_b: [u8; 16]) -> simd<u8, 16> { pick(a, at_a) | pick(b, at_b) }
 /// Interleaves eight pixels of three samples with two bytes each.
 @inline(never)
 priv fn triples(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, mut out: [u8]) {
+    assert out.len() == 48
     let low = mix(a, [0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7, 16, 16], b, [16, 16, 0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7])
     let high = mix(a, [8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15, 16, 16], b, [16, 16, 8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15])
-    let middle = mix(low, [16, 16, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16], high, [16, 16, 16, 16, 16, 16, 16, 16, 0, 1, 2, 3, 16, 16, 4, 5])
+    let middle = std.simd.u8x16.alignr(low, high, 8)
     std.simd.u8x16.store_slice(mix(low, [0, 1, 2, 3, 16, 16, 4, 5, 6, 7, 16, 16, 8, 9, 10, 11], c, [16, 16, 16, 16, 0, 1, 16, 16, 16, 16, 2, 3, 16, 16, 16, 16]), mut out, 0)
-    std.simd.u8x16.store_slice(mix(middle, [16, 16, 2, 3, 4, 5, 16, 16, 8, 9, 10, 11, 16, 16, 14, 15], c, [4, 5, 16, 16, 16, 16, 6, 7, 16, 16, 16, 16, 8, 9, 16, 16]), mut out, 16)
+    std.simd.u8x16.store_slice(mix(middle, [16, 16, 4, 5, 6, 7, 16, 16, 8, 9, 10, 11, 16, 16, 12, 13], c, [4, 5, 16, 16, 16, 16, 6, 7, 16, 16, 16, 16, 8, 9, 16, 16]), mut out, 16)
     std.simd.u8x16.store_slice(mix(high, [6, 7, 16, 16, 8, 9, 10, 11, 16, 16, 12, 13, 14, 15, 16, 16], c, [16, 16, 10, 11, 16, 16, 16, 16, 12, 13, 16, 16, 16, 16, 14, 15]), mut out, 32)
 }
 /// Interleaves eight pixels of a rare format.
@@ -909,22 +1028,22 @@ pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails {
         finish(mut f, d, mut m, f.top, f.next)?
         let p = Pixels {
             at: [0; 4], from: 0, end: w, comps, bytes, colour: f.hd.colour == 1, lo: 0 - half - f.middle, hi: half - 1 - f.middle,
-            lift: (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16(),
+            lift: (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16(), reals: f.reals,
         }
         for c in 0u64..4 { p.at[c] = row_at(ring_of(f, std.num.min(c, comps - 1), f.top), f.next) }
         let kind = if f.narrow_rings != 0 { SMALL } else if f.hd.reversible == 1 { LARGE } else { REAL }
         f.next += 1
         let at = i * row
         // Anything written behind a row gets overwritten by the next ones, if there are any.
-        if at + (w + 7) * size + 8 <= rows * row {
+        if at + (w + 7) * size <= rows * row {
             pack(m, p, mut out[at..rows * row], kind)
             continue
         }
-        // Otherwise its last eight to fifteen pixels are made elsewhere.
-        let edge = (std.num.max(w, 8) - 8) & ~7u64
+        // Otherwise its last pixels are made elsewhere.
+        let edge = w & ~7u64
         p.end = edge
         pack(m, p, mut out[at..at + row], kind)
-        let t: [u8; 144] = [0; 144]
+        let t: [u8; 64] = [0; 64]
         p.from = edge
         p.end = w
         pack(m, p, mut t, kind)

@@ -1,9 +1,12 @@
 // Native harness for whole frames. Every decoder is a library with the interface of bench/ref/ojph_frame.cpp: see scripts/build-rivals.sh.
 //   frames check LIB OTHER_LIB FILE...         compares the pixels of two decoders, at full size and at a quarter of the width and height
+//   frames verify LIB OTHER_LIB FILE...        the same at every size, for the tests: identical if lossless, else off by at most 1. For random frames,
+//                                              all of which LIB has to decode. In a flat one every sample can lie halfway between two values
+//   frames verify-some LIB OTHER_LIB FILE...   the same for real ones: LIB may refuse some, but no more than 2% of the samples may be off
 //   frames bench ROUNDS REDUCE LIB... -- FILE...  median and best milliseconds; the decoders take turns, so that drift hits all alike
 //   frames memory LIB FILE REDUCE              how much one decode in a fresh process adds to its peak physical footprint: what the decoder
 //                                              takes besides the coded frame and the image, which are there already
-// One JSON object per line. bench/compare.mjs runs it.
+// Those for bench/compare.mjs print one JSON object per line.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -42,6 +45,38 @@ template <class T> static void differ(const uint8_t* a, const uint8_t* b, size_t
   const T *x = (const T*)a, *y = (const T*)b; for (size_t i = 0; i < n; ++i) { const int d = std::abs((int)x[i] - (int)y[i]); if (d) { ++count; most = std::max(most, d); } }
 }
 
+// Where the COD marker is, which says how often a frame can be halved and which wavelet it uses, or 0.
+static size_t find_cod(const std::vector<uint8_t>& d, size_t len) {
+  for (size_t at = 2; at + 14 <= len && d[at] == 0xff && d[at + 1] != 0x90; at += 2 + be(&d[at + 2], 2)) if (d[at + 1] == 0x52) return at;
+  return 0;
+}
+static int verify(const Library& mine, const Library& other, bool every, int files, char** names) {
+  const uint32_t room = 1u << 28; uint8_t *a = (uint8_t*)malloc(room), *b = (uint8_t*)malloc(room);
+  int same = 0, lossy = 0, smaller = 0, refused = 0, unchecked = 0, bad = 0; double worst = 0;
+  for (int k = 0; k < files; ++k) {
+    FILE* f = fopen(names[k], "rb"); if (!f) { perror(names[k]); return 1; }
+    fseek(f, 0, SEEK_END); const size_t len = (size_t)ftell(f); rewind(f); std::vector<uint8_t> d(len + 64); if (fread(d.data(), 1, len, f) != len) return 1;
+    fclose(f);
+    const size_t cod = find_cod(d, len); const uint32_t levels = cod ? std::min<uint32_t>(d[cod + 9], 32) : 0; const bool loose = cod && d[cod + 13] == 0;
+    for (uint32_t reduce = 0; reduce <= levels; ++reduce) {
+      uint32_t i[5], j[5]; const int status = mine.decode(d.data(), (uint32_t)len, a, room, i, reduce);
+      if (status && !reduce && !every) { ++refused; break; }
+      if (status) { printf("FAIL %s, reduced %u times: status %d\n", stem(names[k]).c_str(), reduce, status); ++bad; break; }
+      // OpenJPH cannot halve a frame 32 times.
+      if (reduce == 32 || other.decode(d.data(), (uint32_t)len, b, room, j, reduce)) { ++unchecked; continue; }
+      const size_t n = (size_t)i[0] * i[1] * i[2]; int most = 0; size_t count = 0;
+      if (memcmp(i, j, sizeof i)) most = 1 << 16;
+      else if (i[3] > 8) i[4] ? differ<int16_t>(a, b, n, most, count) : differ<uint16_t>(a, b, n, most, count);
+      else i[4] ? differ<int8_t>(a, b, n, most, count) : differ<uint8_t>(a, b, n, most, count);
+      if (loose ? most > 1 || (!every && count > 5 && count > n / 50) : most > 0) { printf("FAIL %s, reduced %u times: off by up to %d in %zu of %zu samples\n", stem(names[k]).c_str(), reduce, most, count, n); ++bad; break; }
+      worst = std::max(worst, (double)count / n); if (reduce) ++smaller; else { ++same; lossy += loose; }
+    }
+  }
+  if (same < files / 4) { puts("FAIL: too few of these could be decoded, so this checked little"); ++bad; }
+  printf("%s: %d frames match (%d lossy ones within 1, in at most %.3f%% of samples), and %d smaller sizes; %d refused, %d sizes not checked\n", bad ? "FAILED" : "ok", same, lossy, 100 * worst, smaller, refused, unchecked);
+  return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   const std::string mode = argc > 1 ? argv[1] : "";
   uint32_t info[5];
@@ -57,6 +92,7 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+  if ((mode == "verify" || mode == "verify-some") && argc > 4) return verify(open_library(argv[2]), open_library(argv[3]), mode == "verify", argc - 4, argv + 4);
   if (mode == "memory" && argc == 5) {
     const Library l = open_library(argv[2]); const uint32_t reduce = (uint32_t)atoi(argv[4]); Frame f = load(argv[3], reduce);
     uint8_t* out = (uint8_t*)malloc(f.size + 64); memset(out, 1, f.size + 64);

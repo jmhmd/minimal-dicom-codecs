@@ -32,17 +32,13 @@ rust_wasm() {
   (cd bench/ref/rivals && RUSTFLAGS="-C target-feature=+simd128" cargo build -q --release --locked --features "$1" --target-dir "$B/rust-$1-wasm" --target wasm32-unknown-unknown)
   "$W" -O3 --all-features "$B/rust-$1-wasm/wasm32-unknown-unknown/release/rivals.wasm" -o "$B/wasm/$1.wasm"
 }
-native() { n=$1; shift; clang++ -O3 -std=c++17 -shared -Wl,-dead_strip "$@" -o "$B/native/$n.dylib"; }
 openhtj2k_web() { # its own build, one thread
   "$EMS/emcmake" "$T/py/bin/cmake" -S "$R/OpenHTJ2K/web" -B "$B/ohtj2k-web" -G Ninja -DCMAKE_MAKE_PROGRAM="$T/py/bin/ninja" -DCMAKE_BUILD_TYPE=Release >"$B/ohtj2k-web.log" 2>&1
   "$T/py/bin/cmake" --build "$B/ohtj2k-web" --target libopen_htj2k_simd >>"$B/ohtj2k-web.log" 2>&1
 }
-J="$R/OpenJPH/src/core"; H="$R/OpenHTJ2K/source/core"
-JI="-I$J/openjph -I$J/coding -I$J/codestream -I$J/transform -I$J/others"; HI="-I$H/coding -I$H/common -I$H/codestream -I$H/transform -I$H/interface"
-bg native blood bench/ref/blood_frame.cpp build/libhtj2k_blood.a
-bg native openjph $JI bench/ref/ojph_frame.cpp build/libopenjph.a
-bg native openhtj2k $HI bench/ref/ohtj2k_frame.cpp build/libopenhtj2k.a
-join
+# scripts/build.sh has made the libraries of this decoder and of OpenJPH.
+H="$R/OpenHTJ2K/source/core"; HI="-I$H/coding -I$H/common -I$H/codestream -I$H/transform -I$H/interface"
+clang++ -O3 -std=c++17 -shared -Wl,-dead_strip $HI bench/ref/ohtj2k_frame.cpp build/libopenhtj2k.a -o "$B/native/openhtj2k.dylib"
 # At most four at a time. Each takes minutes the first time, and seconds after that.
 bg openhtj2k_web; bg rust_native ndic; bg rust_wasm ndic; bg rust_native prime
 join

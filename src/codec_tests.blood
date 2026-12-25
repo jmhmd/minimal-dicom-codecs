@@ -14,7 +14,7 @@ priv fn empty_lane() -> Lane {
         width: 0, height: 0, missing_msbs: 0, passes: 0, len1: 0, len2: 0, stripe_causal: 0, narrow: 0, peak: 0, failed: 0, from: 0, to: 0,
         stride: 0, down: 0, qw: 0, pos: 0, end: 0, west: 0, run: 0, mag: 0, mag_end: 0, wide: 0,
         mel: Mel { acc: 0, held: 0, k: 0, at: 0, end: 0, short: 0, queued: 0, taken: 0, ahead: 0 },
-        fwd: [0; 16448], back: [0; 4160], quads: [0; 4224], north: [0; 4224], below16: [0; 2112],
+        spare: [0; 7], fwd: [0; 16448], back: [0; 4160], quads: [0; 4224], north: [0; 4224], below16: [0; 2112],
         below32: [0; 2048], sigma: [0; 2048], runs: [0; 2048],
     }
 }
@@ -22,7 +22,7 @@ priv fn empty_lane() -> Lane {
 /// The zeroed memory that a C or JavaScript caller provides.
 priv fn workspace() -> Workspace {
     Workspace {
-        vlc: [0; 4096], uvlc: [0; 2048], patterns: [0; 192],
+        codes: [0; 4096], patterns: [0; 160],
         lanes: [empty_lane(), empty_lane(), empty_lane(), empty_lane()],
     }
 }
@@ -167,12 +167,17 @@ test "damaged blocks never trap or disturb others" (seed: u64) {
 
 // Codes longer than the index belong to exponents above 20, which few images have.
 test "short U-VLC codes come from the table and long ones do not" {
-    let table: [u32; 2048] = [0; 2048]
+    let table: [u32; 4096] = [0; 4096]
     expand_uvlc(mut table)
-    for mode in 0u64..6 {
+    for kind in FIRST..LOW {
         for bits in 0u64..65536 {
-            let entry = table[mode << 8 | (bits & 255)].to_u64()
-            if (entry & LONG) == 0 { assert entry == uvlc(mode, bits) }
+            let entry = table[U_CODES + (kind << 8 | (bits & 255))].to_u64()
+            let full = uvlc(kind, bits)
+            if (entry >> 31) != 0 {
+                assert (full & 63) > 8
+            } else {
+                assert (entry & 0xff) == full >> 56 && (entry >> 24) == ((full >> 24) & 0xff) && ((entry >> 8) & 0xffff) == (full & 63)
+            }
         }
     }
 }
@@ -328,7 +333,7 @@ test "lossy wavelet matches its definition" (seed: u64) {
                 for x in 0u64..w { plain_line97(mut want, x, h, w) }
                 let o = Ring { at: at[res], pitch, turn: 24 }
                 steps[0] = 0.0
-                for k in 0u64..(h + 5) >> 1 { step97(mut mem, at[res - 1] + k * pitch, bands + k * bs, 700, o, k, w, h, steps, small) }
+                for k in 0u64..(h + 5) >> 1 { step97(mut mem, at[res - 1] + k * pitch, bands + k * bs, 700, o, k, w, h, steps, REALS, small) }
             }
             for i in 0u64..w * h {
                 half[i] = want[i]
@@ -338,7 +343,7 @@ test "lossy wavelet matches its definition" (seed: u64) {
         }
         for y in 0u64..hd.h {
             for x in 0u64..hd.w {
-                let got = std.simd.f32x4.lane(load_f(mem, at[2] + y * pitch + x), 0).to_f64()
+                let got = std.simd.f32x4.lane(real(std.simd.u32x4.load_slice(mem, at[2] + y * pitch + x)), 0).to_f64()
                 let off = got - want[y * hd.w + x]
                 // A 32-bit float is good for one part in sixteen million; a few steps add up.
                 assert off < peak * 1e-6 && off > peak * -1e-6
@@ -474,7 +479,7 @@ priv fn decoder() -> Decoder {
         w: 0, h: 0, rows: 0, xcb: 0, ycb: 0, across: 0, down: 0, table: 0, bands: 0, stride: 0, bank: 0, ring: 0, pitch: 0, done: 0, loaded: 0, peak: 0, top: [0; 4],
     }
     Decoder {
-        blocks: workspace(), hd: plain_header(1, 1, 0), levels: [level; 33], top: 0, steps: [0.0; 528], list: [0; 384], owner: [0; 32], queued: 0, middle: 0,
+        blocks: workspace(), hd: plain_header(1, 1, 0), levels: [level; 33], top: 0, steps: [0.0; 528], reals: REALS, list: [0; 384], owner: [0; 32], queued: 0, middle: 0,
         narrow: 0, narrow_rings: 0, over: 0, low: 0, rings: 0, need: 0, blocks_each: 0, rings_each: 0, bands_each: 0, first: 0, next: 0, state: 0,
     }
 }

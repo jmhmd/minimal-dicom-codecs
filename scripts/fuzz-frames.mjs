@@ -5,7 +5,8 @@
 // random height, the last two with exact-size memory full of rubbish.
 // Then comes every smaller size, from just the bytes that it needs. A lossless one must equal what the forward transform, done here
 // on the original as the standard defines it, leaves in its lowest band; a lossy one is compared with OpenJPH's.
-import { execFile } from "node:child_process";
+// The native build has to agree with OpenJPH on the same frames, at every size.
+import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,6 +137,7 @@ if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
     const a = mine.decode(bytes); a.pixels &&= a.pixels.slice(); // the next decode uses the same memory
     if (a.status === 2) { tally.refused++; return; }
     const size = f.pixels.length;
+    if (!a.status) { coded.push(join(dir, `${seed}.j2c`)); writeFileSync(coded.at(-1), bytes); }
     if (a.status) { if (theirs.decode(bytes, size).status) tally["refused by both"]++; else fail(`status ${a.status}, but OpenJPH decodes it`); return; }
     for (const rows of [Infinity, f.stripe]) { const b = once(bytes, rows); if (b.status || Buffer.compare(b.pixels, a.pixels)) return fail(`${rows} rows per call: status ${b.status} or other pixels`); }
     const exact = Buffer.compare(a.pixels, f.pixels) === 0, wrong = smaller(f, bytes, a, f.lossless && exact); if (wrong) return fail(wrong);
@@ -148,8 +150,11 @@ if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
     lossy.samples += n; lossy.other += d.count; lossy.mine += n * compare(a.pixels, f.pixels, a).mean; lossy.theirs += n * compare(b.pixels, f.pixels, a).mean;
     if (d.most > 1) fail(`lossy, off by up to ${d.most}`);
   }
-  const seeds = Array.from({ length: count }, (_, i) => first + i);
+  const seeds = Array.from({ length: count }, (_, i) => first + i), coded = [];
   await Promise.all(Array.from({ length: 4 }, async () => { while (seeds.length) await test(seeds.shift()); }));
+  // The native build on the same frames, against OpenJPH.
+  const native = spawnSync("build/rivals/frames", ["verify", "build/rivals/native/blood.dylib", "build/rivals/native/openjph.dylib", ...coded], { encoding: "utf8" }), said = (native.stdout ?? "").trim().split("\n");
+  if (native.status) { bad++; console.log(`FAIL, natively: ${native.error ?? said.slice(-5).join("\n")}`); } else console.log(`natively ${said.at(-1)}`);
   rmSync(dir, { recursive: true });
   if (tally.lossless + tally.lossy < count * 0.9) { console.log("FAIL: too many frames were spoilt, not coded or refused, so this checked little"); bad++; }
   // Rounding differs in a few samples, in either direction, so the errors against the originals must come out the same.

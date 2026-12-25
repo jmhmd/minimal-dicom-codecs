@@ -102,7 +102,8 @@ priv fn mag_ref(l: Lane, end: u64, mut out: [u32]) {
     let (w, h, stride, to) = (l.width, l.height, l.stride, l.to)
     let half = 1u32 << (28 - l.missing_msbs).to_u32()
     let sigma_stride = ((w + 3) >> 2) + 1
-    let pos: u64 = 0
+    // See `unstuff_backward`.
+    let pos: u64 = 64
     let y: u64 = 0
     while y < h {
         let base = (y >> 2) * sigma_stride

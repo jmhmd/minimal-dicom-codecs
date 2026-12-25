@@ -59,14 +59,17 @@ for (const how of [{ planes: 1 }, { planes: 2 }, { ones: true }]) {
 // Flat at both ends, or the edge of the image would count as a detail.
 const ramp = (x) => Math.max(0, Math.min(1, (x - 8) / 48)), noise = (x, y) => (((x * 7919 + y * 104729) ^ (x * y * 31)) >>> 0) % 251;
 const DRAWN = {
-  "HL": [40, 12, 1, 65535, [1, 64, 64], (x) => (x & 1) * 16384],
-  "LH and HH": [40, 12, 1, 65535, [1, 64, 64], (x, y) => (y & 1) * 16384],
+  // The blocks hold up to 16384 either way, but twice that below zero is one more than a sum can be.
+  "HL": [40, 12, 1, 65535, [1, 64, 64], (x) => (~x & 1) * 16384],
+  "LH": [40, 12, 1, 65535, [1, 64, 64], (x, y) => (~y & 1) * 16384],
+  "LH and HH": [40, 12, 1, 65535, [1, 64, 64], (x, y) => (y & 1) * (x & 1 ? 17500 : 10000)],
   "LL": [64, 16, 1, 65535, [1, 64, 64], (x) => 65535 * ramp(x)],
   "all bands": [64, 16, 1, 65535, [1, 64, 64], (x, y) => (57535 + (y & 1) * 8000) * ramp(x)],
   "all bands, of the second level": [64, 16, 1, 65535, [2, 64, 64], (x, y) => (57535 + (y & 1) * 8000) * ramp(x)],
   "all bands, but the last block is quiet": [64, 16, 1, 65535, [1, 16, 64], (x, y) => 57535 * (1 - ramp(x)) + (y & 1) * (100 + 7900 * Math.max(0, 1 - 2 * ramp(x)))],
   "colour": [16, 8, 3, 65535, [1, 64, 64], (x, y, c) => (c === 1 ? 24000 : 41000)],
   "colour, at half the size too": [16, 8, 3, 65535, [2, 64, 64], (x, y, c) => (c === 1 ? 24000 : 41000)],
+  "wide, in colour": [137, 5, 3, 255, [1, 64, 64], (x, y, c) => noise(x, y + 9 * c) >> 2],
   "thin blocks": [26, 21, 1, 255, [1, 4, 4], (x, y) => (((x >> 3) + (y >> 3)) % 3 ? noise(x, y) : 100)],
   "thin blocks, lossy": [26, 21, 1, 255, [1, 4, 4, "lossy"], (x, y) => (((x >> 3) + (y >> 3)) % 3 ? noise(x, y) : 100)],
   "thin blocks of 16 bits": [27, 37, 1, 65535, [2, 4, 8], (x, y) => (((x >> 3) + (y >> 4)) % 3 ? 257 * noise(x, y) : 100)],

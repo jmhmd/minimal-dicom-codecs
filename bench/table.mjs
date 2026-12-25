@@ -55,7 +55,7 @@ ${summary(wasm, "used", [(p) => (n) => ratio(p.blood.ms, p[n].ms, small), (p) =>
 
 ## Native
 
-Multiples of this decoder's native build, which is only a test vehicle: the product is the WebAssembly module.
+Multiples of this decoder's native build. It is made from the same source as the WebAssembly module, which is the product.
 
 ${head(["decoder", "language", "lossless", "lossy", "memory"], 2)}
 ${summary(native, "peak", [], [])}

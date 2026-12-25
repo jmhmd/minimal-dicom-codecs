@@ -30,7 +30,7 @@ pub fn abi_breakpoints(mut f: Decoder, data: [u8], mut scratch: [u32], mut ends:
     try { breakpoints(mut f, data, mut scratch, mut ends)?; 0u32 } catch { e => code(e) }
 }
 
-/// See `decode_rows`.
+/// See `decode_rows`. Lossy frames decode faster if `scratch` is aligned to 16.
 @export("hb_frame")
 pub fn abi_frame(mut f: Decoder, data: [u8], mut scratch: [u32], mut out: [u8]) -> u32 {
     try { decode_rows(mut f, data, mut scratch, mut out)?; 0u32 } catch { e => code(e) }

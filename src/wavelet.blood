@@ -7,12 +7,12 @@
 // Samples have 16 or 32 bits. The kernels are written once for both: `n`, for narrow, is a constant by the
 // time they are compiled, and picks the lanes. Places are counted in 32-bit words of `m`, widths in samples.
 //
-// The loops check once per row that every place they touch is inside `m`. For the compiler to see that no
-// check inside the loop can fail, and leave them all out, three things matter:
-//   - a kernel works on a fresh slice, `m[0..all]`, whose length it need not load again;
-//   - places come from `place`;
-//   - the limit is not rounded: `x + 8 <= n` says enough, but if `n` is visibly a multiple of eight the
-//     compiler turns that into `x != n`, which does not.
+// The kernels check once per row that every place they touch is inside `m`. Blood then proves that no access in
+// their loops can fail, and leaves out all of those checks: `blood profile htj2k --prove` lists the ones that are left,
+// and scripts/check-proofs.sh fails if one of them is in a kernel. For such a proof
+//   - the condition reads `at <= m.len() && n <= m.len() - at`, in the same function as the loop;
+//   - loads and stores stand in the loop itself, not in a helper.
+// A kernel also works on a fresh slice, `m[0..all]`, whose length it need not load again.
 namespace htj2k
 
 /// How samples are held: 16-bit integers, 32-bit ones, or floats.
@@ -25,20 +25,6 @@ priv fn bytes_of_i32(v: simd<i32, 4>) -> simd<u8, 16> { let t: [u8; 16] = [0; 16
 @inline(always)
 priv fn i32_of(v: simd<u8, 16>) -> simd<i32, 4> { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.i32x4.load(t, 0) }
 
-/// `at`, once it is certain that `m` has `n` words from there on.
-@inline(always) @overflow(wrap)
-priv fn place(m: [u32], at: u64, n: u64) -> u64 {
-    let at = at & 0xffffffff
-    assert at + n <= m.len()
-    at
-}
-
-/// Four words, as bytes that any lanes can be made of.
-@inline(always)
-priv fn take(m: [u32], at: u64) -> simd<u8, 16> { bytes_of_u32(std.simd.u32x4.load_slice(m, at)) }
-@inline(always)
-priv fn give(v: simd<u8, 16>, mut m: [u32], at: u64) { std.simd.u32x4.store_slice(u32_of(v), mut m, at) }
-
 @inline(always)
 priv fn splat(x: i32, n: bool) -> simd<u8, 16> { if n { bytes_of(v8(x.to_i16())) } else { bytes_of_i32(std.simd.i32x4.splat(x)) } }
 @inline(always) @overflow(wrap)
@@ -49,18 +35,21 @@ priv fn plus(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
 priv fn minus(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
     if n { bytes_of(i16_of(a) - i16_of(b)) } else { bytes_of_i32(i32_of(a) - i32_of(b)) }
 }
-/// Half the sum, rounded down. In 16 bits the sum itself might not fit.
-@inline(always) @overflow(wrap)
-priv fn mean(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
-    if n { bytes_of(i16_of(a & b) + (i16_of(a ^ b) >> v8(1))) } else { bytes_of_i32((i32_of(a) + i32_of(b)) >> std.simd.i32x4.splat(1)) }
-}
 /// A quarter, rounded down.
 @inline(always)
 priv fn quarter(v: simd<u8, 16>, n: bool) -> simd<u8, 16> { if n { bytes_of(i16_of(v) >> v8(2)) } else { bytes_of_i32(i32_of(v) >> std.simd.i32x4.splat(2)) } }
-/// The even samples of both 5/3 steps: `low` less a quarter of what its two neighbours add up to.
-@inline(always) @overflow(wrap)
+/// The even samples of both 5/3 steps: `low` less a quarter of what its two neighbours add up to, `(h0 + h1 + 2) >> 2`. That is the
+/// same as adding `(1 - h0 - h1) >> 2`, and processors that shift and add in one go need one step less for this.
+@inline(always)
 priv fn even53(low: simd<u8, 16>, h0: simd<u8, 16>, h1: simd<u8, 16>, n: bool) -> simd<u8, 16> {
-    minus(low, quarter(plus(plus(h0, h1, n), splat(2, n), n), n), n)
+    plus(low, quarter(minus(minus(splat(1, n), h0, n), h1, n), n), n)
+}
+/// The odd ones: `high` plus half the sum of its two neighbours, rounded down. In 16 bits the sum itself might not fit. The last
+/// addition saturates only to be left where it is: a compiler that puts the additions in another order no longer finds the halving one.
+@inline(always) @overflow(wrap)
+priv fn odd53(high: simd<u8, 16>, e0: simd<u8, 16>, e1: simd<u8, 16>, n: bool) -> simd<u8, 16> {
+    if n { bytes_of(std.simd.i16x8.sat_add(i16_of(high), i16_of(e0 & e1) + (i16_of(e0 ^ e1) >> v8(1)))) }
+    else { bytes_of_i32(i32_of(high) + ((i32_of(e0) + i32_of(e1)) >> std.simd.i32x4.splat(1))) }
 }
 /// The samples from the last one of `a` to the last but one of `b`, and from the second of `a` to the first of `b`.
 @inline(always)
@@ -70,13 +59,11 @@ priv fn slid_on(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> { if 
 /// Interleaves the samples in the low or in the high halves of `a` and `b`.
 @inline(always)
 priv fn weave_low(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
-    if n { mix(a, [0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7, 16, 16], b, [16, 16, 0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7]) }
-    else { mix(a, [0, 1, 2, 3, 16, 16, 16, 16, 4, 5, 6, 7, 16, 16, 16, 16], b, [16, 16, 16, 16, 0, 1, 2, 3, 16, 16, 16, 16, 4, 5, 6, 7]) }
+    if n { shuffle(a, b, [0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23]) } else { shuffle(a, b, [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23]) }
 }
 @inline(always)
 priv fn weave_high(a: simd<u8, 16>, b: simd<u8, 16>, n: bool) -> simd<u8, 16> {
-    if n { mix(a, [8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15, 16, 16], b, [16, 16, 8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15]) }
-    else { mix(a, [8, 9, 10, 11, 16, 16, 16, 16, 12, 13, 14, 15, 16, 16, 16, 16], b, [16, 16, 16, 16, 8, 9, 10, 11, 16, 16, 16, 16, 12, 13, 14, 15]) }
+    if n { shuffle(a, b, [8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31]) } else { shuffle(a, b, [8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31]) }
 }
 
 /// Words that hold `w` samples.
@@ -114,34 +101,23 @@ priv fn row53(mut m: [u32], low: u64, high: u64, out: u64, w: u64, n: bool) {
 }
 @inline(always) @overflow(wrap)
 priv fn line53(mut m: [u32], low: u64, high: u64, out: u64, w: u64, first: i32, n: bool) {
-    let end = (words((w + 1) >> 1, n) & 0xfffff) + 3
-    let (low0, high0) = (place(m, low, 4), place(m, high, 4))
-    let (low, high, out) = (place(m, low + 4, end), place(m, high + 4, end), place(m, out, 2 * end))
+    let rounds = ((words((w + 1) >> 1, n) & 0xfffff) + 3) >> 2
+    assert low <= m.len() && 4 * rounds + 4 <= m.len() - low && high <= m.len() && 4 * rounds + 4 <= m.len() - high
+    assert out <= m.len() && 8 * rounds <= m.len() - out
     // The odd samples of a vector need the next even one, so they are finished a round later.
-    let h = take(m, high0)
-    let e = even53(take(m, low0), slid_back(splat(first, n), h, n), h, n)
-    let x: u64 = 0
-    while x + 4 <= end {
-        let h1 = take(m, high + x)
-        let e1 = even53(take(m, low + x), slid_back(h, h1, n), h1, n)
-        let o = plus(h, mean(e, slid_on(e, e1, n), n), n)
-        give(weave_low(e, o, n), mut m, out + 2 * x)
-        give(weave_high(e, o, n), mut m, out + 2 * x + 4)
+    let h = bytes_of_u32(std.simd.u32x4.load_slice(m, high))
+    let e = even53(bytes_of_u32(std.simd.u32x4.load_slice(m, low)), slid_back(splat(first, n), h, n), h, n)
+    for i in 0u64..rounds {
+        let h1 = bytes_of_u32(std.simd.u32x4.load_slice(m, high + 4 * i + 4))
+        let e1 = even53(bytes_of_u32(std.simd.u32x4.load_slice(m, low + 4 * i + 4)), slid_back(h, h1, n), h1, n)
+        let o = odd53(h, e, slid_on(e, e1, n), n)
+        std.simd.u32x4.store_slice(u32_of(weave_low(e, o, n)), mut m, out + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(weave_high(e, o, n)), mut m, out + 8 * i + 4)
         h = h1
         e = e1
-        x += 4
     }
 }
 
-/// Both vertical steps for four words: see `column53`.
-@inline(always) @overflow(wrap)
-priv fn lift53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, n: bool) {
-    let h0 = take(m, above)
-    let e = even53(take(m, r), h0, take(m, below), n)
-    let o = plus(h0, mean(take(m, prev), e, n), n)
-    give(e, mut m, r)
-    give(o, mut m, above)
-}
 /// Both vertical steps: finishes the even row at `r` and the odd row `above` it. `prev` is the finished even
 /// row above that, and `below` the high-pass row under `r`, or its mirror image.
 @inline(never)
@@ -151,22 +127,30 @@ priv fn column53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, size: 
 }
 @inline(always) @overflow(wrap)
 priv fn columns53(mut m: [u32], prev: u64, above: u64, r: u64, below: u64, size: u64, n: bool) {
-    let end = (size & 0xfffff) + 7
-    let (prev, above, r, below) = (place(m, prev, end), place(m, above, end), place(m, r, end), place(m, below, end))
-    let x: u64 = 0
-    while x + 8 <= end {
-        lift53(mut m, prev + x, above + x, r + x, below + x, n)
-        lift53(mut m, prev + x + 4, above + x + 4, r + x + 4, below + x + 4, n)
-        x += 8
+    let rounds = ((size & 0xfffff) + 7) >> 3
+    assert prev <= m.len() && 8 * rounds <= m.len() - prev && above <= m.len() && 8 * rounds <= m.len() - above
+    assert r <= m.len() && 8 * rounds <= m.len() - r && below <= m.len() && 8 * rounds <= m.len() - below
+    for i in 0u64..rounds {
+        let (h0, h1) = (bytes_of_u32(std.simd.u32x4.load_slice(m, above + 8 * i)), bytes_of_u32(std.simd.u32x4.load_slice(m, above + 8 * i + 4)))
+        let e0 = even53(bytes_of_u32(std.simd.u32x4.load_slice(m, r + 8 * i)), h0, bytes_of_u32(std.simd.u32x4.load_slice(m, below + 8 * i)), n)
+        let e1 = even53(bytes_of_u32(std.simd.u32x4.load_slice(m, r + 8 * i + 4)), h1, bytes_of_u32(std.simd.u32x4.load_slice(m, below + 8 * i + 4)), n)
+        let o0 = odd53(h0, bytes_of_u32(std.simd.u32x4.load_slice(m, prev + 8 * i)), e0, n)
+        let o1 = odd53(h1, bytes_of_u32(std.simd.u32x4.load_slice(m, prev + 8 * i + 4)), e1, n)
+        std.simd.u32x4.store_slice(u32_of(e0), mut m, r + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(e1), mut m, r + 8 * i + 4)
+        std.simd.u32x4.store_slice(u32_of(o0), mut m, above + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(o1), mut m, above + 8 * i + 4)
     }
 }
 
 /// Finishes an odd row at the bottom edge: both its neighbours are the even row `by`.
 @inline(never) @overflow(wrap)
 priv fn bottom53(mut m: [u32], r: u64, by: u64, size: u64, n: bool) {
-    for i in 0u64..(size + 3) >> 2 {
-        let v = plus(take(m, r + 4 * i), take(m, by + 4 * i), n)
-        give(v, mut m, r + 4 * i)
+    let rounds = ((size & 0xfffff) + 3) >> 2
+    assert r <= m.len() && 4 * rounds <= m.len() - r && by <= m.len() && 4 * rounds <= m.len() - by
+    for i in 0u64..rounds {
+        let v = plus(bytes_of_u32(std.simd.u32x4.load_slice(m, r + 4 * i)), bytes_of_u32(std.simd.u32x4.load_slice(m, by + 4 * i)), n)
+        std.simd.u32x4.store_slice(u32_of(v), mut m, r + 4 * i)
     }
 }
 

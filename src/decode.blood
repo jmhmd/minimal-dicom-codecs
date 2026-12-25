@@ -1,8 +1,9 @@
 // HT block decoder: cleanup, significance propagation and magnitude refinement passes.
 //
 // The cleanup pass goes one quad row at a time. Step 1 reads the VLC and MEL segments and leaves
-// one word per quad in `quads`. Step 2 adds the exponent predictor, which needs only the row
-// above. Step 3 reads the MagSgn bits.
+// one word per quad in `north`, where the contexts that it takes from the row above were. Step 2 adds
+// the exponent predictor, which needs only the samples above, so the words in `quads` are complete, and
+// puts the next row's contexts in `north`. Step 3 reads the MagSgn bits.
 //
 // Step 1 is a chain of dependent table lookups, so the processor mostly waits. Four blocks are
 // therefore decoded side by side, which fills the gaps. Because step 2 covers the whole row first,
@@ -22,6 +23,9 @@ pub enum Error {
     Wide
 }
 
+/// Whether this is a native build. A few loops differ there: what is one instruction on one side can be many on the other.
+priv const NATIVE: bool = std.os.target() != .Wasm
+
 /// Blocks decoded side by side.
 priv const LANES: u64 = 4
 
@@ -29,6 +33,8 @@ priv const LANES: u64 = 4
 /// needs clearing between blocks.
 @repr(C)
 priv struct Lane {
+    /// The flat VLC stream: see `bits_at`. It comes first because every step of the reader waits for its address.
+    back: [u8; 4160]
     width: u64
     height: u64
     /// Zero bit-planes above the first coded one.
@@ -54,7 +60,7 @@ priv struct Lane {
 
     /// Quads per row, or 0 when there is nothing left to do.
     qw: u64
-    /// Position in the flat VLC stream, in bits, and its length in bytes.
+    /// Position in the flat VLC stream, in bits, and where that ends, in bytes.
     pos: u64
     end: u64
     /// What the quad to the left adds to a context.
@@ -68,13 +74,14 @@ priv struct Lane {
     /// The row above needed 32-bit lanes.
     wide: u32
 
+    /// Puts each of the following at a multiple of 64 bytes: storing a vector across a multiple of 16 can take longer.
+    spare: [u32; 7]
     fwd: [u8; 16448]
-    back: [u8; 4160]
     /// Per quad, 32 bits: see `expand_vlc`.
     quads: [u8; 4224]
-    /// Per quad, 32 bits: its context from the row above.
+    /// Per quad, 32 bits: its context from the row above, then its codes, until `predict_row` moves on.
     north: [u8; 4224]
-    /// Bottom sample of each column of the row above, after a 16-bit or a 32-bit row.
+    /// Bottom sample of each column of the row above, after a 16-bit or a 32-bit row. The first ones begin 16 bytes in.
     below16: [u8; 2112]
     below32: [u32; 2048]
     /// Significance, one nibble per column of a four-row stripe, four columns per word.
@@ -86,10 +93,11 @@ priv struct Lane {
 /// Tables and scratch memory for one decoder. Start from zeroed memory and reuse it.
 @repr(C)
 pub struct Workspace {
-    priv vlc: [u32; 4096]
-    priv uvlc: [u32; 2048]
-    priv patterns: [u8; 192]
     priv lanes: [Lane; 4]
+    /// See `expand_vlc`.
+    priv codes: [u32; 4096]
+    /// `PATTERNS`, then `NUMBERS`.
+    priv patterns: [u8; 160]
 }
 
 /// Takes the one event at the end of a run.
@@ -100,45 +108,100 @@ priv fn next_run(mut l: Lane) {
     l.mel.ahead -= l.run + 1
 }
 
-/// One quad pair of step 1. `row` is the table offset: 0 for a block's first row, then 1024.
+/// Where a lane is in its row: the position in its VLC stream, the bits there, enough for a pair, and what the quad to the left adds
+/// to a context.
+@derive(Copy)
+priv struct Reader { pos: u64, bits: u64, west: u64 }
+
+/// At least 55 bits of a flat VLC stream, above two that do not count: that makes them places in a table of words. `pos` is where
+/// those two are, so it starts two bits before the stream.
+@inline(always)
+priv fn bits_at(l: Lane, pos: u64) -> u64 { std.bytes.load_u64_le(l.back, (pos >> 3) & (VFLAT - 1)) >> (pos & 7) }
+
+/// The entry that the next bits choose in the part of the code table that begins `from` bytes in. The place of the part is worked out
+/// before the bits are there, and then takes a single addition.
+@inline(always)
+priv fn quad_code(codes: [u32; 4096], from: u64, bits: u64) -> u64 {
+    let at = (from >> 2) & 3968
+    let part = codes[at..at + 128]
+    part[(bits >> 2) & 127].to_u64()
+}
+/// The same for U codes: `a` and `b` say, with 0x400 and 0x800, whether the first and the second quad have one.
+@inline(always)
+priv fn u_code(u_codes: [u32], a: u64, b: u64, bits: u64) -> u64 {
+    let (at, more) = ((a >> 2) & 256, (b >> 2) & 512)
+    let part = u_codes[at..at + 768]
+    let part = part[more..more + 256]
+    part[(bits >> 2) & 255].to_u64()
+}
+
+/// Two empty quads inside a run of zero events code no bits at all.
 @inline(always) @overflow(wrap)
-priv fn pair(vlc: [u32; 4096], uvlcs: [u32; 2048], mut l: Lane, i: u64, row: u64) {
-    let at = (i * 4) & 4095
-    let near = std.bytes.load_u64_le(l.north, at)
-    let c0 = l.west | (near & 0x280)
-    // Two empty quads inside a run of zero events code no bits at all.
-    if (near | l.west) == 0 && l.run >= 2 {
-        std.bytes.store_u64_le_slice(mut l.quads, at, 0)
-        l.run -= 2
-        return
-    }
-    let v = std.bytes.load_u64_le(l.back, (l.pos >> 3) & (VFLAT - 1)) >> (l.pos & 7)
-    let t0 = vlc[row | c0 | (v & 127)].to_u64()
-    if c0 == 0 {
+priv fn skip(mut l: Lane, at: u64, empty: bool) -> bool {
+    if !empty || l.run < 2 { return false }
+    std.bytes.store_u64_le_slice(mut l.north, at & 4095, 0)
+    l.run -= 2
+    true
+}
+
+/// One quad pair of step 1. Its contexts from the row above are `at` bytes into `north`, and make room for its codes. A pair takes
+/// up to 30 bits, but no more than 22 if its U codes come from the table. In that case there are enough left for another pair.
+/// `none` is the context of a quad with nothing around it: 0x1000 in a block's first row, otherwise 0.
+@inline(always) @overflow(wrap)
+priv fn pair(codes: [u32; 4096], mut l: Lane, at: u64, s: Reader, none: u64) -> Reader {
+    let u_codes = codes[U_CODES..U_CODES + 1024]
+    let above = std.bytes.load_u64_le(l.north, at & 4095)
+    let c0 = (s.west & 0xe00) | (above & 0x3e00)
+    let north1 = (above >> 32) & 0x3e00
+    if !NATIVE && skip(mut l, at, (c0 | north1) == none) { return s }
+    let v = if NATIVE { s.bits } else { bits_at(l, s.pos) }
+    let t0 = quad_code(codes, c0, v)
+    if c0 == none {
+        if NATIVE && skip(mut l, at, north1 == none) { return s }
         if l.run == 0 { next_run(mut l) } else { l.run -= 1; t0 = 0 }
     }
     v = v >> (t0 & 63)
-    let c1 = (t0 & 0x380) | ((near >> 32) & 0xa80)
-    let t1 = vlc[row | c1 | (v & 127)].to_u64()
-    if c1 == 0 {
+    let c1 = (t0 & 0xe00) | north1
+    let t1 = quad_code(codes, c1, v)
+    if c1 == none {
         if l.run == 0 { next_run(mut l) } else { l.run -= 1; t1 = 0 }
     }
     v = v >> (t1 & 63)
-    let mode = ((t0 & 0x40) << 2) + ((t1 & 0x40) << 3)
-    if mode == 0x300 && row == 0 {
-        mode = 0x400
-        if l.run == 0 { next_run(mut l); mode = 0x500 } else { l.run -= 1 }
+    let west = t1 & 0xe00
+    let both = t0 | (t1 << 32)
+    let pos = s.pos + ((t0 + t1) & 15)
+    let (a, b) = ((t0 & 0x100) << 2, (t1 & 0x100) << 3)
+    let special = false
+    if none != 0 && a + b == 0xc00 {
+        special = l.run == 0
+        let kind = if special { RAISED } else { LOW }
+        if special { next_run(mut l) } else { l.run -= 1 }
+        // Without that event, only codes that begin with two zeros are special.
+        special = special || (v & 12) == 0
+        if special { a = kind << 10; b = 0 }
     }
-    let u = uvlcs[(mode | (v & 255)) & 2047].to_u64()
-    if (u & LONG) != 0 { u = uvlc(mode >> 8, v) }
-    l.pos += (t0 + t1 + u) & 63
-    l.west = t1 & 0x380
-    std.bytes.store_u64_le_slice(mut l.quads, at, t0 | ((u & 0xff00) << 16) | (t1 << 32) | ((u & 0xff000000) << 32))
+    let u = if special { LONG } else { u_code(u_codes, a, b, v) }
+    // One place for all that is not in the table: with more than one call, V8 would keep nothing in registers from pair to pair.
+    if (u & LONG) != 0 {
+        let kind = (a + b) >> 10
+        let u = if NATIVE { uvlcs(kind, v >> 2) } else { uvlc(kind, v >> 2) }
+        std.bytes.store_u64_le_slice(mut l.north, at & 4095, both + u)
+        pos += u & 63
+        return Reader { pos, bits: bits_at(l, pos), west }
+    }
+    // The values have their places to themselves. Below bit 12 this leaves only bit 7 as it was, but nobody needs the others any more.
+    std.bytes.store_u64_le_slice(mut l.north, at & 4095, both | u | (u << 56))
+    let used = (u >> 8) & 15
+    Reader { pos: pos + used, bits: v >> used, west }
 }
 
 /// Step 1 for one row of every lane.
 @inline(never) @overflow(wrap)
-priv fn read_rows(mut ws: Workspace, row: u64) {
+priv fn read_rows(mut ws: Workspace, none: u64) {
+    if NATIVE {
+        if none != 0 { read_four(mut ws, 0x1000) } else { read_four(mut ws, 0) }
+        return
+    }
     let n: u64 = 0
     for j in 0u64..LANES {
         ws.lanes[j].west = 0
@@ -147,10 +210,54 @@ priv fn read_rows(mut ws: Workspace, row: u64) {
     let i: u64 = 0
     while i < n {
         for j in 0u64..LANES {
-            if i < ws.lanes[j].qw { pair(ws.vlc, ws.uvlc, mut ws.lanes[j], i, row) }
+            if i < ws.lanes[j].qw {
+                let s = Reader { pos: ws.lanes[j].pos, bits: 0, west: ws.lanes[j].west }
+                s = pair(ws.codes, mut ws.lanes[j], i * 4, s, none)
+                ws.lanes[j].pos = s.pos
+                ws.lanes[j].west = s.west
+            }
         }
         i += 2
     }
+}
+
+/// A pair after a new look at the stream.
+@inline(always)
+priv fn next_pair(codes: [u32; 4096], mut l: Lane, at: u64, s: Reader, none: u64) -> Reader {
+    pair(codes, mut l, at, Reader { pos: s.pos, bits: bits_at(l, s.pos), west: s.west }, none)
+}
+/// `read_rows` with the lanes written out, which lets a native processor keep their positions in registers, and with two pairs of a lane
+/// at a time.
+@inline(always) @overflow(wrap)
+priv fn read_four(mut ws: Workspace, none: u64) {
+    let (w0, w1, w2, w3) = (ws.lanes[0].qw * 4, ws.lanes[1].qw * 4, ws.lanes[2].qw * 4, ws.lanes[3].qw * 4)
+    let (a, b) = (Reader { pos: ws.lanes[0].pos, bits: 0, west: 0 }, Reader { pos: ws.lanes[1].pos, bits: 0, west: 0 })
+    let (c, d) = (Reader { pos: ws.lanes[2].pos, bits: 0, west: 0 }, Reader { pos: ws.lanes[3].pos, bits: 0, west: 0 })
+    let all = std.num.min(std.num.min(w0, w1), std.num.min(w2, w3))
+    let most = std.num.max(std.num.max(w0, w1), std.num.max(w2, w3))
+    let at: u64 = 0
+    while at + 16 <= all {
+        a = next_pair(ws.codes, mut ws.lanes[0], at, a, none)
+        a = pair(ws.codes, mut ws.lanes[0], at + 8, a, none)
+        b = next_pair(ws.codes, mut ws.lanes[1], at, b, none)
+        b = pair(ws.codes, mut ws.lanes[1], at + 8, b, none)
+        c = next_pair(ws.codes, mut ws.lanes[2], at, c, none)
+        c = pair(ws.codes, mut ws.lanes[2], at + 8, c, none)
+        d = next_pair(ws.codes, mut ws.lanes[3], at, d, none)
+        d = pair(ws.codes, mut ws.lanes[3], at + 8, d, none)
+        at += 16
+    }
+    while at < most {
+        if at < w0 { a = next_pair(ws.codes, mut ws.lanes[0], at, a, none) }
+        if at < w1 { b = next_pair(ws.codes, mut ws.lanes[1], at, b, none) }
+        if at < w2 { c = next_pair(ws.codes, mut ws.lanes[2], at, c, none) }
+        if at < w3 { d = next_pair(ws.codes, mut ws.lanes[3], at, d, none) }
+        at += 8
+    }
+    ws.lanes[0].pos = a.pos
+    ws.lanes[1].pos = b.pos
+    ws.lanes[2].pos = c.pos
+    ws.lanes[3].pos = d.pos
 }
 
 @inline(always)
@@ -170,7 +277,8 @@ priv fn pick(v: simd<u8, 16>, at: [u8; 16]) -> simd<u8, 16> { v.swizzle(std.simd
 /// `0xff` in every lane where `v` has the one bit in `m`.
 @inline(always)
 priv fn any(v: simd<u8, 16>, m: simd<u8, 16>) -> simd<u8, 16> {
-    std.simd.u8x16.select((v & m) == m, v16(0xff), v16(0))
+    // Each form is one instruction less than the other on its side.
+    if NATIVE { std.simd.u8x16.select((v & m) == v16(0), v16(0), v16(0xff)) } else { std.simd.u8x16.select((v & m) == m, v16(0xff), v16(0)) }
 }
 
 /// An odd row ends in half a pair: gives the missing quad a context that decodes to nothing.
@@ -182,45 +290,47 @@ priv fn mark_end(mut north: [u8; 4224], qw: u64) {
 /// Step 2, four quads at a time: adds the exponent predictor to each `u` and prepares the next
 /// row's contexts. Returns the largest `U` of the row.
 @inline(never) @overflow(wrap)
-priv fn predict_row(mut l: Lane) -> u32 {
+priv fn predict_row(mut l: Lane, k: [u8; 160]) -> u32 {
     let qw = l.qw
     let wide = l.wide != 0
+    let (lower, contexts, two) = (number(k, 0), number(k, 1), number(k, 2))
+    let (exponents, less) = (number(k, 3), number(k, 4))
     // Empty quads on the right, for the look-ahead.
-    std.simd.u8x32.store(std.simd.u8x32.splat(0), mut l.quads, (((qw + 1) & ~1u64) * 4) & 4095)
+    std.simd.u8x32.store(std.simd.u8x32.splat(0), mut l.north, (((qw + 1) & ~1u64) * 4) & 4095)
     let top = v4(0)
-    let before = v16(0)
+    let before = v4(0)
     let i: u64 = 0
     while i < qw {
         let at = (i * 4) & 4095
-        let q8 = std.simd.u8x16.load(l.quads, at)
-        let q = u32_of(q8)
-        let prev = u32_of(std.simd.u8x16.alignr(before, q8, 12))
-        let next = u32_of(std.simd.u8x16.load(l.quads, at + 4))
-        before = q8
-        let context = ((prev >> v4(8)) & v4(0x80)) | ((q >> v4(6)) & v4(0x280)) | ((next >> v4(4)) & v4(0x200))
-        std.simd.u32x4.store(context, mut l.north, at)
+        let q = u32_of(std.simd.u8x16.load(l.north, at))
+        // The two lower samples of each quad: they lie right above the next row.
+        let here = q & lower
+        let prev = u32_of(std.simd.u8x16.alignr(bytes_of_u32(before), bytes_of_u32(here), 12))
+        let next = u32_of(std.simd.u8x16.load(l.north, at + 4)) & lower
+        before = here
+        std.simd.u32x4.store(((prev >> v4(6)) | (here >> v4(4)) | (next >> v4(2))) & contexts, mut l.north, at)
 
-        // The largest exponent among the bottom samples of columns 2i-1 to 2i+2 above.
-        let exponent: simd<u32, 4> = if wide {
+        // What has the largest exponent among the bottom samples of columns 2i-1 to 2i+2 above. They count if at least two samples of
+        // the quad are significant.
+        let many = u32_of(bytes_of_i32(i32_of(bytes_of_u32(q << v4(24))) >> std.simd.i32x4.splat(31)))
+        let near: simd<u32, 4> = if wide {
             let e: [u32; 4] = [0; 4]
             for j in 0u64..4 {
                 let c = (2 * (i + j)) & 1023
-                e[j] = 31 - (l.below32[c] | l.below32[c + 1] | l.below32[c + 2] | l.below32[c + 3] | 2).leading_zeros()
+                // No more than 31 bits. The float keeps the highest one in its place, since the ones below it are gone.
+                let all = l.below32[c] | l.below32[c + 1] | l.below32[c + 2] | l.below32[c + 3] | 1
+                e[j] = 0x80000000 >> all.leading_zeros()
             }
-            std.simd.u32x4.from_array(e)
+            std.simd.u32x4.from_array(e) & many
         } else {
             let b = (i * 4) & 2047
-            let near = std.simd.u8x16.load(l.below16, b) | std.simd.u8x16.load(l.below16, b + 2)
-                | std.simd.u8x16.load(l.below16, b + 4) | std.simd.u8x16.load(l.below16, b + 6)
-            // Converting to a float puts the position of the top bit in the exponent field.
-            let f = std.simd.u32x4.to_f32((u32_of(near) & v4(0xffff)) | v4(2))
-            let t: [u8; 16] = [0; 16]
-            std.simd.f32x4.store(f, mut t, 0)
-            (std.simd.u32x4.load(t, 0) >> v4(23)) - v4(127)
+            let pairs = u32_of(std.simd.u8x16.load(l.below16, b + 14) | std.simd.u8x16.load(l.below16, b + 18))
+            (pairs | (pairs >> v4(16))) & (many >> v4(16))
         }
-        // The prediction applies when at least two samples are significant.
-        let kappa = std.simd.u32x4.select((q & v4(0x800)) == v4(0), v4(1), exponent)
-        let bigger = q + (kappa << v4(24))
+        // Converting to a float puts the position of the top bit in the exponent field.
+        let t: [u8; 16] = [0; 16]
+        std.simd.f32x4.store(std.simd.u32x4.to_f32(near | two), mut t, 0)
+        let bigger = q + ((std.simd.u32x4.load(t, 0) << v4(1)) & exponents) + less
         std.simd.u32x4.store(bigger, mut l.quads, at)
         top = std.simd.u32x4.max(top, bigger)
         i += 4
@@ -229,12 +339,11 @@ priv fn predict_row(mut l: Lane) -> u32 {
     top.reduce_max() >> 24
 }
 
-
 /// Shuffle patterns and small tables. V8 on arm64 rebuilds a constant pattern every time it is
 /// used, at about ten instructions. `Workspace` keeps a copy that the compiler cannot see
 /// through, so that each pattern is loaded into a register once per row. The other shuffles here
 /// are zips and unzips, which are single instructions.
-priv const PATTERNS: [[u8; 16]; 12] = [
+priv const PATTERNS: [[u8; 16]; 8] = [
     // Byte 1, 2 or 3 of each quad word, for each of its four samples.
     [1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 9, 9, 13, 13, 13, 13],
     [2, 2, 2, 2, 6, 6, 6, 6, 10, 10, 10, 10, 14, 14, 14, 14],
@@ -242,12 +351,6 @@ priv const PATTERNS: [[u8; 16]; 12] = [
     // A sample's flag in the high and in the low half of such a byte.
     [16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128],
     [1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8],
-    // Each half moved up by one, two or four bytes.
-    [16, 0, 1, 2, 3, 4, 5, 6, 16, 8, 9, 10, 11, 12, 13, 14],
-    [16, 16, 0, 1, 2, 3, 4, 5, 16, 16, 8, 9, 10, 11, 12, 13],
-    [16, 16, 16, 16, 0, 1, 2, 3, 16, 16, 16, 16, 8, 9, 10, 11],
-    // Byte 0 for the first half, byte 4 for the second.
-    [0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4],
     // `128 >> k`.
     [128, 64, 32, 16, 8, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
     // `(1 << k) - 1`: its low byte, then its high byte.
@@ -255,20 +358,39 @@ priv const PATTERNS: [[u8; 16]; 12] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 7, 15, 31, 63, 127],
 ]
 
-@inline(always)
-priv fn pattern(k: [u8; 192], n: u64) -> simd<u8, 16> { std.simd.u8x16.load(k, n * 16) }
+/// Numbers that loops need in every lane of a vector. They follow the patterns, for the same reason.
+priv const NUMBERS: [u32; 8] = [
+    // For `predict_row`: samples 1 and 3 in a quad word, their places in a context, the least that counts, the exponent of a float
+    // moved up by one, and what takes 127 from it.
+    0xa000, 0xa00, 2, 0xff000000, 0x81000000,
+    // One and seven in every byte, one in every half.
+    0x01010101, 0x07070707, 0x00010001,
+]
 
 @inline(always)
-priv fn mix(a: simd<u8, 16>, at_a: [u8; 16], b: simd<u8, 16>, at_b: [u8; 16]) -> simd<u8, 16> { pick(a, at_a) | pick(b, at_b) }
+priv fn pattern(k: [u8; 160], n: u64) -> simd<u8, 16> { std.simd.u8x16.load(k, n * 16) }
+@inline(always)
+priv fn number(k: [u8; 160], n: u64) -> simd<u32, 4> { v4(std.bytes.load_u32_le(k, 128 + 4 * n)) }
+
+/// Bytes picked from two vectors: 0 to 15 from `a`, 16 to 31 from `b`. Picking them one by one, by places that are constants, makes
+/// this a single instruction for the usual patterns, zips and unzips, on every processor.
+@inline(always)
+priv fn shuffle(a: simd<u8, 16>, b: simd<u8, 16>, at: [u8; 16]) -> simd<u8, 16> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.u8x16.store(a, mut t, 0)
+    std.simd.u8x16.store(b, mut t, 16)
+    std.simd.u8x16.from_array([
+        t[(at[0] & 31).to_u64()], t[(at[1] & 31).to_u64()], t[(at[2] & 31).to_u64()], t[(at[3] & 31).to_u64()],
+        t[(at[4] & 31).to_u64()], t[(at[5] & 31).to_u64()], t[(at[6] & 31).to_u64()], t[(at[7] & 31).to_u64()],
+        t[(at[8] & 31).to_u64()], t[(at[9] & 31).to_u64()], t[(at[10] & 31).to_u64()], t[(at[11] & 31).to_u64()],
+        t[(at[12] & 31).to_u64()], t[(at[13] & 31).to_u64()], t[(at[14] & 31).to_u64()], t[(at[15] & 31).to_u64()],
+    ])
+}
 /// Interleaves the low or the high halves of `a` and `b`, by bytes.
 @inline(always)
-priv fn zip_lo(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<i16, 8> {
-    i16_of(mix(a, [0, 16, 1, 16, 2, 16, 3, 16, 4, 16, 5, 16, 6, 16, 7, 16], b, [16, 0, 16, 1, 16, 2, 16, 3, 16, 4, 16, 5, 16, 6, 16, 7]))
-}
+priv fn zip_lo(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<i16, 8> { i16_of(shuffle(a, b, [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23])) }
 @inline(always)
-priv fn zip_hi(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<i16, 8> {
-    i16_of(mix(a, [8, 16, 9, 16, 10, 16, 11, 16, 12, 16, 13, 16, 14, 16, 15, 16], b, [16, 8, 16, 9, 16, 10, 16, 11, 16, 12, 16, 13, 16, 14, 16, 15]))
-}
+priv fn zip_hi(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<i16, 8> { i16_of(shuffle(a, b, [8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31])) }
 /// Each byte sign-extended, which turns byte masks into 16-bit ones: bytes 0-7, then 8-15.
 @inline(always)
 priv fn widen_mask(v: simd<u8, 16>) -> (simd<i16, 8>, simd<i16, 8>) {
@@ -288,17 +410,22 @@ priv fn widen(v: simd<u8, 16>) -> (simd<i16, 8>, simd<i16, 8>) {
 /// 16-bit lanes from the high bytes of `a` (low byte) and `b` (high byte).
 @inline(always)
 priv fn weave(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
-    i16_of(mix(bytes_of(a), [1, 16, 3, 16, 5, 16, 7, 16, 9, 16, 11, 16, 13, 16, 15, 16], bytes_of(b), [16, 1, 16, 3, 16, 5, 16, 7, 16, 9, 16, 11, 16, 13, 16, 15]))
+    i16_of(shuffle(bytes_of(a), bytes_of(b), [1, 17, 3, 19, 5, 21, 7, 23, 9, 25, 11, 27, 13, 29, 15, 31]))
+}
+/// The high bytes of `a`, then of `b`.
+@inline(always)
+priv fn weave_highs(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
+    i16_of(shuffle(bytes_of(a), bytes_of(b), [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31]))
 }
 /// The even 16-bit lanes of `a`, then of `b`: the top samples of eight columns.
 @inline(always)
 priv fn tops(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
-    mix(bytes_of(a), [0, 1, 4, 5, 8, 9, 12, 13, 16, 16, 16, 16, 16, 16, 16, 16], bytes_of(b), [16, 16, 16, 16, 16, 16, 16, 16, 0, 1, 4, 5, 8, 9, 12, 13])
+    shuffle(bytes_of(a), bytes_of(b), [0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29])
 }
 /// The odd ones: the bottom samples.
 @inline(always)
 priv fn bottoms(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
-    mix(bytes_of(a), [2, 3, 6, 7, 10, 11, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16], bytes_of(b), [16, 16, 16, 16, 16, 16, 16, 16, 2, 3, 6, 7, 10, 11, 14, 15])
+    shuffle(bytes_of(a), bytes_of(b), [2, 3, 6, 7, 10, 11, 14, 15, 18, 19, 22, 23, 26, 27, 30, 31])
 }
 /// Eight finished 16-bit samples: see `magsgn`. Without a fraction, `(raw | 1) + 2` halved is `raw / 2 + 1`,
 /// which cannot overflow.
@@ -309,52 +436,62 @@ priv fn small(raw: simd<i16, 8>, keep: simd<i16, 8>, by: u32, half: i16) -> simd
     (size ^ sign) - sign
 }
 
+/// Pairs the even bytes of `a` with those of `b`, or the odd ones.
+@inline(always)
+priv fn pair_even(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { shuffle(a, b, [0, 16, 2, 18, 4, 20, 6, 22, 8, 24, 10, 26, 12, 28, 14, 30]) }
+@inline(always)
+priv fn pair_odd(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { shuffle(a, b, [1, 17, 3, 19, 5, 21, 7, 23, 9, 25, 11, 27, 13, 29, 15, 31]) }
+
 /// Step 3 for a row whose exponents are all 15 or less, sixteen samples at a time. A sample
 /// touches at most three bytes of the stream.
 ///
 /// In a decoded value `raw` the low bit is the sign. The size is `(raw | 1) + 2`, whose low bit is the
 /// centre of the uncertainty interval, moved up `by` bits and down `less`. `stride` counts words.
+/// With `eight`, no exponent is above 8, as in most rows, and samples have 16 bits: then one touches only
+/// two bytes, and its value fits a byte.
 @inline(never)
-priv fn magsgn(mut l: Lane, k: [u8; 192], by: u32, less: u32, stride: u64, mut out: [u32]) {
+priv fn magsgn(mut l: Lane, k: [u8; 160], by: u32, less: u32, stride: u64, mut out: [u32], eight: bool) {
     let all = out.len()
-    magsgns(mut l, k, by, less, stride, mut out[0..all])
+    if NATIVE && eight {
+        magsgns(mut l, k, by, less, stride, mut out[0..all], true)
+    } else {
+        magsgns(mut l, k, by, less, stride, mut out[0..all], !NATIVE && eight)
+    }
 }
 @inline(always) @overflow(wrap)
-priv fn magsgns(mut l: Lane, k: [u8; 192], by: u32, less: u32, stride: u64, mut out: [u32]) {
+priv fn magsgns(mut l: Lane, k: [u8; 160], by: u32, less: u32, stride: u64, mut out: [u32], eight: bool) {
     let flags = pattern(k, 0)
     let exps = pattern(k, 1)
     let sizes = pattern(k, 2)
     let high = pattern(k, 3)
     let low = pattern(k, 4)
-    let up1 = pattern(k, 5)
-    let up2 = pattern(k, 6)
-    let up4 = pattern(k, 7)
-    let halves = pattern(k, 8)
-    let down = pattern(k, 9)
-    let mask_lo = pattern(k, 10)
-    let mask_hi = pattern(k, 11)
+    let down = pattern(k, 5)
+    let mask_lo = pattern(k, 6)
+    let mask_hi = pattern(k, 7)
     let zero = v16(0)
+    let (one, seven, unit) = (bytes_of_u32(number(k, 5)), bytes_of_u32(number(k, 6)), i16_of(bytes_of_u32(number(k, 7))))
     let pos = l.mag
     let end = l.mag_end
-    let qw = l.qw
-    let narrow = l.narrow != 0
+    let narrow = eight || l.narrow != 0
     let (up, half) = if less == 0 { (by + 1, 1i16 << by.to_i16()) } else { (0u32, 0i16) }
     // Quads, not rounded: see wavelet.blood. A row has room for the rounded number.
-    let n = std.num.min(qw + 3, if narrow { stride } else { stride >> 1 }) & 0xffff
-    let below = place(out, stride, n)
+    let n = std.num.min(l.qw + 3, if narrow { stride } else { stride >> 1 }) & 0xffff
+    let below = stride & 0xffffffff
+    assert below + n <= out.len()
     let i: u64 = 0
     while i + 4 <= n {
         let at = (i * 4) & 2047
-        // Where 32-bit samples go. The check never fails, but it is the only one that they need.
-        let (x, y) = (2 * i, below + 2 * i)
-        if !narrow && y + 8 > out.len() { break }
         let q = std.simd.u8x16.load(l.quads, at)
         if ((std.bytes.load_u64_le(l.quads, at) | std.bytes.load_u64_le(l.quads, at + 8)) & 0xf000f000f000f000) == 0 {
-            std.simd.u8x16.store(zero, mut l.below16, at + 2)
+            std.simd.u8x16.store(zero, mut l.below16, at + 16)
             if narrow {
                 std.simd.u32x4.store_slice(v4(0), mut out, i)
                 std.simd.u32x4.store_slice(v4(0), mut out, below + i)
             } else {
+                // Where 32-bit samples go. The check never fails, but it is the only one that they need.
+                let x = (2 * i) & 0xffff8
+                let y = below + x
+                if y + 8 > out.len() { break }
                 std.simd.u32x8.store_slice(std.simd.u32x8.splat(0), mut out, x)
                 std.simd.u32x8.store_slice(std.simd.u32x8.splat(0), mut out, y)
             }
@@ -364,27 +501,44 @@ priv fn magsgns(mut l: Lane, k: [u8; 192], by: u32, less: u32, stride: u64, mut 
         let sig = any(q.swizzle(flags), high)
         let e = q.swizzle(exps)
         let e1 = any(e, low)
-        // Bits per sample, then where each one starts: a prefix sum within each half.
         let bits = (q.swizzle(sizes) & sig) + any(e, high)
-        let sum = bits + bits.swizzle(up1)
-        sum = sum + sum.swizzle(up2)
-        sum = sum + sum.swizzle(up4)
-        let second = pos + sum.lane(7).to_u64()
-        let offsets = bytes_of_u32(std.simd.u32x4.from_array([(pos & 7).to_u32(), (second & 7).to_u32(), 0, 0])).swizzle(halves)
-        let first = sum.swizzle(up1) + offsets
+        // Where each sample starts. Multiplying by ones adds up bytes: each one of the product is the sum of those up to it.
+        let t: [u8; 16] = [0; 16]
+        std.simd.u8x16.store(bits, mut t, 0)
+        let (sum0, sum1) = (std.bytes.load_u64_le(t, 0) * ONES, std.bytes.load_u64_le(t, 8) * ONES)
+        let second = pos + (sum0 >> 56)
+        std.bytes.store_u64_le_slice(mut t, 0, (sum0 << 8) + (pos & 7) * ONES)
+        std.bytes.store_u64_le_slice(mut t, 8, (sum1 << 8) + (second & 7) * ONES)
+        let first = std.simd.u8x16.load(t, 0)
         // The stream starts one byte in and `pos` at 7, so a sample begins 1 to 8 bits into its
         // byte. The multiplier that shifts it down to a byte boundary then always fits a byte.
         let byte = first >> v16(3)
-        let next = byte + v16(1)
-        let scale = down.swizzle(first & v16(7))
-        let (scale0, scale1) = widen(scale)
+        let next = byte + one
+        let (scale0, scale1) = widen(down.swizzle(first & seven))
         let win0 = std.simd.u8x16.load(l.fwd, std.num.min(pos >> 3, end) & (FLAT - 1))
         let win1 = std.simd.u8x16.load(l.fwd, std.num.min(second >> 3, end) & (FLAT - 1))
-        pos = second + sum.lane(15).to_u64()
+        pos = second + (sum1 >> 56)
         let a0 = i16_of(win0.swizzle(bytes_of(zip_lo(byte, next)))) * scale0
         let a1 = i16_of(win1.swizzle(bytes_of(zip_hi(byte, next)))) * scale1
         let mask = mask_lo.swizzle(bits)
-        let after = byte + v16(2)
+        if eight {
+            let raw = (bytes_of(weave_highs(a0, a1)) & mask) | ((mask + one) & e1)
+            let bottom = pair_odd(raw, zero)
+            std.simd.u8x16.store(bottom, mut l.below16, at + 16)
+            if up == 0 {
+                // The high byte of a sample is its sign.
+                let sign = any(raw, one)
+                let v = ((((raw >> v16(1)) + one) & sig) ^ sign) - sign
+                std.simd.u32x4.store_slice(u32_of(pair_even(v, sign)), mut out, i)
+                std.simd.u32x4.store_slice(u32_of(pair_odd(v, sign)), mut out, below + i)
+            } else {
+                std.simd.u32x4.store_slice(u32_of(bytes_of(small(i16_of(pair_even(raw, zero)), i16_of(pair_even(sig, sig)), up, half))), mut out, i)
+                std.simd.u32x4.store_slice(u32_of(bytes_of(small(i16_of(bottom), i16_of(pair_odd(sig, sig)), up, half))), mut out, below + i)
+            }
+            i += 4
+            continue
+        }
+        let after = next + one
         let b0 = i16_of(win0.swizzle(bytes_of(zip_lo(next, after)))) * scale0
         let b1 = i16_of(win1.swizzle(bytes_of(zip_hi(next, after)))) * scale1
         let above = mask_hi.swizzle(bits)
@@ -392,14 +546,17 @@ priv fn magsgns(mut l: Lane, k: [u8; 192], by: u32, less: u32, stride: u64, mut 
         let m1 = zip_hi(mask, above)
         let (ones0, ones1) = widen_mask(e1)
         let (keep0, keep1) = widen_mask(sig)
-        let raw0 = (weave(a0, b0) & m0) | ((m0 + v8(1)) & ones0)
-        let raw1 = (weave(a1, b1) & m1) | ((m1 + v8(1)) & ones1)
-        std.simd.u8x16.store(bottoms(raw0, raw1), mut l.below16, at + 2)
+        let raw0 = (weave(a0, b0) & m0) | ((m0 + unit) & ones0)
+        let raw1 = (weave(a1, b1) & m1) | ((m1 + unit) & ones1)
+        std.simd.u8x16.store(bottoms(raw0, raw1), mut l.below16, at + 16)
         if narrow {
             let (s0, s1) = (small(raw0, keep0, up, half), small(raw1, keep1, up, half))
             std.simd.u32x4.store_slice(u32_of(tops(s0, s1)), mut out, i)
             std.simd.u32x4.store_slice(u32_of(bottoms(s0, s1)), mut out, below + i)
         } else {
+            let x = (2 * i) & 0xffff8
+            let y = below + x
+            if y + 8 > out.len() { break }
             let val0 = u32_of(bytes_of(((raw0 | v8(1)) + v8(2)) & keep0))
             let val1 = u32_of(bytes_of(((raw1 | v8(1)) + v8(2)) & keep1))
             let r0 = u32_of(bytes_of(raw0))
@@ -500,7 +657,7 @@ priv fn begin(mut l: Lane, coded: [u8], room: u64) fails { Error } {
     // The last twelve bits hold the tail length, so the VLC data starts with half a byte.
     let half = cleanup[len1 - 2].to_u64() >> 4
     let half_bits: u64 = if (half & 7) == 7 { 3 } else { 4 }
-    l.pos = 0
+    l.pos = 62
     l.end = unstuff_backward(cleanup, len1 - 2, tail - 2, half, half_bits, half > 8, mut l.back)
     l.mel = Mel { acc: 0, held: 0, k: 0, at: len1 - tail, end: len1 - 1, short: 0, queued: 0, taken: 0, ahead: 0 }
     l.run = mel_next(mut l.mel, cleanup)
@@ -508,19 +665,18 @@ priv fn begin(mut l: Lane, coded: [u8], room: u64) fails { Error } {
     // Nothing above the first row: no contexts, and every predictor is one.
     let qw = (w + 1) >> 1
     l.wide = 0
-    for i in 0u64..((qw + 7) >> 2) {
-        std.simd.u8x16.store(v16(0), mut l.below16, (i * 16) & 2047)
-        std.simd.u8x16.store(v16(0), mut l.north, (i * 16) & 4095)
-    }
+    for i in 0u64..((qw + 7) >> 2) { std.simd.u8x16.store(v16(0x10), mut l.north, (i * 16) & 4095) }
+    // The column after the last one. Later rows look at it, but do not write it. The one before the first is always empty.
+    std.simd.u8x16.store(v16(0), mut l.below16, 16 + ((qw * 4 + 12) & 4080))
     mark_end(mut l.north, qw)
     l.qw = qw
 }
 
 /// Steps 2 and 3 for one row.
 @inline(never) @overflow(wrap)
-priv fn finish_row(mut l: Lane, k: [u8; 192], row: u64, mut out: [u32]) {
-    let most = predict_row(mut l)
-    if most > (l.missing_msbs + 2).to_u32() || l.pos > l.end * 8 {
+priv fn finish_row(mut l: Lane, k: [u8; 160], row: u64, mut out: [u32]) {
+    let most = predict_row(mut l, k)
+    if most > (l.missing_msbs + 2).to_u32() || l.pos + 2 > l.end * 8 {
         l.failed = 3
         l.qw = 0
         return
@@ -547,7 +703,7 @@ priv fn finish_row(mut l: Lane, k: [u8; 192], row: u64, mut out: [u32]) {
         magsgn_row32(mut l, by.to_u32(), less.to_u32(), stride, mut out[from..from + 2 * stride])
     } else {
         l.wide = 0
-        magsgn(mut l, k, by.to_u32(), less.to_u32(), stride, mut out[from..from + 2 * stride])
+        magsgn(mut l, k, by.to_u32(), less.to_u32(), stride, mut out[from..from + 2 * stride], most <= 8 && narrow != 0)
     }
     if row * 2 + 2 >= l.height { l.qw = 0 }
 }
@@ -598,10 +754,11 @@ priv fn open(mut l: Lane, coded: [u8], f: [u32], room: u64) {
 /// ones, so a block of four columns may lie right before one that follows it.
 @overflow(wrap)
 pub fn decode_blocks(mut ws: Workspace, coded: [u8], mut list: [u32], mut out: [u32]) -> u32 {
-    if ws.uvlc[2047] == 0 {
-        expand_vlc(mut ws.vlc)
-        expand_uvlc(mut ws.uvlc)
-        for i in 0u64..192 { ws.patterns[i] = PATTERNS[i >> 4][i & 15] }
+    if ws.codes[4095] == 0 {
+        expand_vlc(mut ws.codes)
+        expand_uvlc(mut ws.codes)
+        for i in 0u64..128 { ws.patterns[i] = PATTERNS[i >> 4][i & 15] }
+        for i in 0u64..8 { std.bytes.store_u32_le_slice(mut ws.patterns, 128 + 4 * i, NUMBERS[i]) }
     }
     let count = list.len() / BLOCK_WORDS
     let room = out.len()
@@ -623,7 +780,7 @@ pub fn decode_blocks(mut ws: Workspace, coded: [u8], mut list: [u32], mut out: [
                     mel_ahead(mut ws.lanes[j], coded, row)
                 }
             }
-            read_rows(mut ws, if row == 0 { 0 } else { 1024 })
+            read_rows(mut ws, if row == 0 { 0x1000 } else { 0 })
             for j in 0u64..LANES {
                 if ws.lanes[j].qw > 0 { finish_row(mut ws.lanes[j], ws.patterns, row, mut out) }
             }
