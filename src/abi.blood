@@ -1,42 +1,44 @@
-// C and WebAssembly entry points. A slice crosses the ABI as (pointer, length).
 namespace htj2k
 
-/// Bytes the caller must provide for a `Workspace`, zeroed once, aligned to 16.
 @export("hb_workspace_size")
 pub fn abi_workspace_size() -> u32 { std.mem.size_of<Workspace>().to_u32() }
 
-/// See `decode_blocks`. Returns how many blocks failed.
 @export("hb_decode")
 pub fn abi_decode(mut ws: Workspace, coded: [u8], mut list: [u32], mut out: [u32]) -> u32 {
     decode_blocks(mut ws, coded, mut list, mut out)
 }
 
-/// Bytes the caller must provide for a `Decoder`, zeroed once, aligned to 16.
 @export("hb_decoder_size")
 pub fn abi_decoder_size() -> u32 { std.mem.size_of<Decoder>().to_u32() }
 
 @inline(never)
-priv fn code(e: FrameError) -> u32 { match e { FrameError.Damaged => 1u32, FrameError.Unsupported => 2u32, FrameError.Room => 3u32, FrameError.Short => 4u32 } }
+priv fn code(e: FrameError) -> u32 {
+    match e {
+        FrameError.Damaged => 1u32, FrameError.Unsupported => 2u32, FrameError.Room => 3u32, FrameError.Short => 4u32,
+        FrameError.NeedData => 5u32, FrameError.Gather => 6u32, FrameError.NeedRoom => 7u32,
+    }
+}
 
-/// See `frame_info`. Returns 0, or 1 damaged, 2 unsupported, 3 too little memory, 4 cut off too early.
 @export("hb_frame_info")
 pub fn abi_frame_info(mut f: Decoder, data: [u8], reduce: u32, mut info: [u32]) -> u32 {
     try { frame_info(mut f, data, reduce.to_u64(), mut info)?; 0u32 } catch { e => code(e) }
 }
 
-/// See `breakpoints`.
+@export("hb_window")
+pub fn abi_window(mut f: Decoder, base: u32, total: u32) {
+    set_window(mut f, base.to_u64(), total.to_u64())
+}
+
 @export("hb_breakpoints")
 pub fn abi_breakpoints(mut f: Decoder, data: [u8], mut scratch: [u32], mut ends: [u32]) -> u32 {
     try { breakpoints(mut f, data, mut scratch, mut ends)?; 0u32 } catch { e => code(e) }
 }
 
-/// See `decode_rows`. Lossy frames decode faster if `scratch` is aligned to 16.
 @export("hb_frame")
 pub fn abi_frame(mut f: Decoder, data: [u8], mut scratch: [u32], mut out: [u8]) -> u32 {
     try { decode_rows(mut f, data, mut scratch, mut out)?; 0u32 } catch { e => code(e) }
 }
 
-/// Inverse 5/3 for one level, for the tests: see `level53`. `narrow` is 1 for samples of 16 bits.
 @export("hb_inverse53")
 pub fn abi_inverse53(mut m: [u32], ll: u32, hl: u32, lh: u32, band_stride: u32, w: u32, h: u32, out: u32, stride: u32, narrow: u32) {
     level53(mut m, ll.to_u64(), hl.to_u64(), lh.to_u64(), band_stride.to_u64(), w.to_u64(), h.to_u64(), out.to_u64(), stride.to_u64(), narrow != 0)

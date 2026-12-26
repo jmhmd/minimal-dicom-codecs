@@ -1,6 +1,7 @@
 [
-  { "name": "outside", "root": true, "reaches": ["frame", "info", "breakpoints", "size", "memory"] },
+  { "name": "outside", "root": true, "reaches": ["frame", "window", "info", "breakpoints", "size", "memory"] },
   { "name": "frame", "export": "hb_frame" },
+  { "name": "window", "export": "hb_window" },
   { "name": "info", "export": "hb_frame_info" },
   { "name": "breakpoints", "export": "hb_breakpoints" },
   { "name": "size", "export": "hb_decoder_size" },

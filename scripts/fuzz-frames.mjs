@@ -42,13 +42,15 @@ const KINDS = {
 
 // The encoder reads neither signed samples nor two or four components. But a signed image is coded like the unsigned one that is
 // half the range higher, so only the header differs; and with one precinct per resolution, component after component,
-// the packets of several single-component frames can stand one behind the other.
+// the packets of several frames can stand one behind the other. The first may have three components and the colour transform.
 function join_(frames, comps, signed) {
   const cut = (d) => { const sot = d.indexOf(Buffer.from([0xff, 0x90, 0, 10])); return { head: d.subarray(0, sot), sot, body: d.subarray(d.indexOf(Buffer.from([0xff, 0x93]), sot) + 2, sot + d.readUInt32BE(sot + 6)) }; };
   const [a, ...more] = frames.map(cut), head = Buffer.from(a.head), size = 4 + head.readUInt16BE(4); let main = head;
   if (frames.length > 1) {
     const one = head.subarray(size - 3, size); main = Buffer.concat([head.subarray(0, size), ...more.map(() => one), head.subarray(size)]);
     main.writeUInt16BE(38 + 3 * comps, 4); main.writeUInt16BE(comps, 40); main[main.indexOf(Buffer.from([0xff, 0x52])) + 5] = 4;
+    const steps = ({ head }) => { const at = head.indexOf(Buffer.from([0xff, 0x5c])); return head.subarray(at + 4, at + 2 + head.readUInt16BE(at + 2)); };
+    for (const [i, f] of more.entries()) if (Buffer.compare(steps(f), steps(a))) main = Buffer.concat([main, Buffer.from([0xff, 0x5d, 0, 3 + steps(f).length, comps - more.length + i]), steps(f)]);
   }
   if (signed) for (let c = 0; c < comps; c++) main[42 + 3 * c] |= 0x80;
   if (frames.length === 1) return Buffer.concat([main, frames[0].subarray(a.sot)]);
@@ -56,15 +58,55 @@ function join_(frames, comps, signed) {
   sot.writeUInt32BE(14 + bodies.length, 6); return Buffer.concat([main, sot, bodies, Buffer.from([0xff, 0xd9])]);
 }
 
+// One inverse step of the 5/3 wavelet, first along the rows, then down the columns.
+function raised(s, d, n) {
+  const x = new Int32Array(n), half = n >> 1, D = (i) => d[Math.max(0, Math.min(half - 1, i))];
+  for (let i = 0; 2 * i < n; i++) x[2 * i] = s[i] - ((D(i - 1) + D(i) + 2) >> 2);
+  for (let i = 0; i < half; i++) x[2 * i + 1] = d[i] + ((x[2 * i] + x[Math.min(2 * i + 2, (n - 1) & ~1)]) >> 1);
+  return x;
+}
+function doubled([ll, hl, lh, hh], w, h) {
+  const [a, b] = [(w + 1) >> 1, w >> 1], tall = (h + 1) >> 1, out = new Int32Array(w * h);
+  const rows = (l, r, n) => Array.from({ length: n }, (_, y) => raised(l.subarray(y * a, (y + 1) * a), r.subarray(y * b, (y + 1) * b), w)), low = rows(ll, hl, tall), high = rows(lh, hh, h >> 1);
+  for (let x = 0; x < w; x++) raised(low.map((l) => l[x]), high.map((l) => l[x]), h).forEach((v, y) => { out[y * w + x] = v; });
+  return out;
+}
+
+// A spot that grows from size to size by nearly as much as the decoder's bounds let pass, and in the end needs just more than 16 bits. No other
+// kind comes near that, and one wrong bound got past all of them. Bounds go by the top bit of a coefficient, so those just below a power of
+// two are the tightest. The rest stays near the other end of the range, which puts the middle at 0.
+function spot(seed, r) {
+  const least = (v) => (v >= 4 ? 2 ** Math.floor(Math.log2(v)) : 0), part = (p) => (r.chance(p) ? 1 : r.below(1000) / 1000);
+  for (;;) {
+    const levels = 1 + r.below(5), [W, H] = [3 + r.below(10), 3 + r.below(10)], [w, h] = [W << levels, H << levels], base = 2000 + r.below(20000), upright = r.pick([0.5, 1, 1, 1, 1]);
+    let all = new Int32Array(W * H).fill(-base), x = r.below(W), y = r.below(H); all[y * W + x] = base;
+    for (let n = 1; n <= levels; n++) {
+      const [lw, lh] = [W << (n - 1), H << (n - 1)], quiet = r.pick([1, 2]), [hl, lh_, hh] = [0, 0, 0].map(() => Int32Array.from({ length: lw * lh }, () => -r.below(quiet)));
+      const now = all[y * lw + x], [odd, low] = [0, 0].map(() => (r.chance(upright) ? 0 : 1)); let q = Math.min(8192, least((32750 - now) * part(0.8))), p = r.chance(0.6) ? 0 : Math.min(8192, least((32750 - now - q) * part(0.8)));
+      if (n === levels) [p, q] = [[0, 2048], [0, 4096], [0, 8192], [2048, 4096], [4096, 4096], [4096, 8192], [8192, 8192]].find(([p, q]) => now + (p + q) / 2 > 32760 + r.below(20)) ?? [0, 0];
+      if (odd) hl[y * lw + x] = p - 1; else if (p) for (const i of [x - 1, x]) if (i >= 0) hl[y * lw + i] = 1 - p;
+      if (low) lh_[y * lw + x] = q - 1; else for (const i of [y - 1, y]) if (i >= 0) lh_[i * lw + x] = 1 - q;
+      all = doubled([all, hl, lh_, hh], 2 * lw, 2 * lh); x = 2 * x + odd; y = 2 * y + low;
+    }
+    if (r.chance(0.5)) all = all.map((v) => -v);
+    const [from, to] = all.reduce(([a, b], v) => [Math.min(a, v), Math.max(b, v)], [0, 0]); if (to - from > 65535) continue;
+    const up = r.below(65536 - to + from) - from, pixels = Uint16Array.from(all, (v) => v + up), body = Buffer.from(pixels.slice().buffer); body.swap16();
+    const args = ["-reversible", "true", "-num_decomps", `${levels}`, "-block_size", `{${2 ** (2 + r.below(5))},${2 ** (2 + r.below(5))}}`, "-prog_order", r.pick(["LRCP", "RLCP", "RPCL"])];
+    return { seed, files: [Buffer.concat([Buffer.from(`P5\n${w} ${h}\n65535\n`), body])], comps: 1, signed: false, kind: "spot", pixels: Buffer.from(pixels.buffer), args, lossless: true, levels, stripe: 1 + r.below(r.pick([3, 40, h])), what: `${w}x${h}x1 16 bits spot` };
+  }
+}
+
 export function make(seed) {
-  const r = generator(seed), side = () => (r.chance(0.3) ? 1 + r.below(12) : r.chance(0.7) ? 1 + r.below(150) : 1 + r.below(700));
+  const r = generator(seed); if (seed % 16 === 8) return spot(seed, r);
+  // Now and then one that is too large to be in memory whole.
+  const large = seed % 50 === 0, side = () => (large ? 500 + r.below(500) : r.chance(0.3) ? 1 + r.below(12) : r.chance(0.7) ? 1 + r.below(150) : 1 + r.below(700));
   const w = side(), h = side(), comps = r.pick([1, 1, 1, 3, 3, 2, 4]), bits = r.pick([1, 4, 7, 8, 8, 9, 10, 12, 12, 14, 15, 16, 16, 16]), max = 2 ** bits - 1;
-  const signed = r.chance(0.25), kind = r.pick(Object.keys(KINDS)), wide = bits > 8, plane = w * h, view = new (wide ? Uint16Array : Uint8Array)(plane * comps);
+  const signed = r.chance(0.25), kind = r.pick(large ? ["noise", "late", "limits"] : Object.keys(KINDS)), wide = bits > 8, plane = w * h, view = new (wide ? Uint16Array : Uint8Array)(plane * comps);
   for (let c = 0; c < comps; c++) { const f = KINDS[kind](r, max); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) view[c * plane + y * w + x] = Math.max(0, Math.min(max, Math.round(f(x, y)))); }
-  const lossless = r.chance(0.65), order = r.pick(["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"]), levels = r.pick([bits > 1 ? 0 : 1, 1, 2, 3, 4, 5, 5, 5, 6, 8, 11]);
+  const lossless = r.chance(0.65), any = r.pick(["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"]), tinted = comps === 4 && seed % 2 === 0, order = tinted ? "CPRL" : any, levels = r.pick([bits > 1 ? 0 : 1, 1, 2, 3, 4, 5, 5, 5, 6, 8, 11]);
   const xcb = 2 + r.below(9), ycb = 2 + r.below(Math.min(9, 11 - xcb)), usual = r.chance(0.4), block = usual ? [64, 64] : [2 ** xcb, 2 ** ycb];
   const joined = comps === 2 || comps === 4, args = ["-reversible", lossless, "-num_decomps", levels, "-block_size", `{${block}}`, "-prog_order", order];
-  if (comps === 3) args.push("-colour_trans", r.chance(0.6));
+  if (comps === 3) args.push("-colour_trans", r.chance(0.6)); else if (tinted) args.push("-colour_trans", true);
   if (!lossless) args.push("-qstep", r.pick([0.00005, 0.0005, 0.002, 0.01, 0.05]));
   // PCRL and CPRL are only read with one precinct per resolution.
   if (!joined && (order === "LRCP" || order === "RLCP" || order === "RPCL") && r.chance(0.4)) args.push("-precincts", Array.from({ length: 1 + r.below(3) }, () => `{${2 ** (4 + r.below(6))},${2 ** (4 + r.below(6))}}`).join(","));
@@ -72,18 +114,18 @@ export function make(seed) {
   if (!joined && r.chance(0.2)) args.push("-tlm_marker", true);
   const pixels = new view.constructor(plane * comps); for (let c = 0; c < comps; c++) for (let i = 0; i < plane; i++) pixels[i * comps + c] = view[c * plane + i];
   const image = (v, n) => { const body = Buffer.from(v.slice().buffer); if (wide) body.swap16(); return Buffer.concat([Buffer.from(`P${n === 1 ? 5 : 6}\n${w} ${h}\n${max}\n`), body]); };
-  const files = joined ? Array.from({ length: comps }, (_, c) => image(view.subarray(c * plane, (c + 1) * plane), 1)) : [image(pixels, comps)];
+  const alone = (c) => image(view.subarray(c * plane, (c + 1) * plane), 1), files = tinted ? [image(pixels.filter((_, i) => i % 4 !== 3), 3), alone(3)] : joined ? Array.from({ length: comps }, (_, c) => alone(c)) : [image(pixels, comps)];
   if (signed) for (let i = 0; i < pixels.length; i++) pixels[i] -= 2 ** (bits - 1);
   return { seed, files, comps, signed, kind, pixels: Buffer.from(pixels.buffer), args: args.map(String), lossless, levels, stripe: 1 + r.below(r.pick([3, 40, h])), what: `${w}x${h}x${comps} ${bits} bits${signed ? " signed" : ""} ${kind}` };
 }
 
 // The coded frame, or why the encoder refused.
 export async function encode(f, dir) {
-  const name = (i, type) => join(dir, `${f.seed}-${i}.${type}`);
+  const name = (i, type) => join(dir, `${f.seed}-${i}.${type}`), grey = f.args.filter((a, i) => a !== "-colour_trans" && f.args[i - 1] !== "-colour_trans");
   try {
     return { bytes: join_(await Promise.all(f.files.map(async (d, i) => {
-      const from = name(i, d[1] === 53 ? "pgm" : "ppm"), to = name(i, "j2c"); writeFileSync(from, d);
-      try { await run(COMPRESS, ["-i", from, "-o", to, ...f.args]); return readFileSync(to); } finally { rmSync(from); rmSync(to, { force: true }); }
+      const one = d[1] === 53, from = name(i, one ? "pgm" : "ppm"), to = name(i, "j2c"); writeFileSync(from, d);
+      try { await run(COMPRESS, ["-i", from, "-o", to, ...(one ? grey : f.args)]); return readFileSync(to); } finally { rmSync(from); rmSync(to, { force: true }); }
     })), f.comps, f.signed) };
   } catch (e) { if (!e.stderr) throw e; return { why: String(e.stderr).trim() }; }
 }
@@ -105,10 +147,10 @@ function* originals(f, { w, h, comps, depth, signed }) {
   const all = new (depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array)(new Uint8Array(f.pixels).buffer);
   let planes = Array.from({ length: comps }, (_, c) => Int32Array.from({ length: w * h }, (_, i) => all[i * comps + c]));
   const colour = f.args.includes("-colour_trans") && f.args[f.args.indexOf("-colour_trans") + 1] === "true", least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1;
-  if (colour) { const [r, g, b] = planes; planes = [g.map((v, i) => (r[i] + 2 * v + b[i]) >> 2), g.map((v, i) => b[i] - v), g.map((v, i) => r[i] - v)]; }
+  if (colour) { const [r, g, b, ...more] = planes; planes = [g.map((v, i) => (r[i] + 2 * v + b[i]) >> 2), g.map((v, i) => b[i] - v), g.map((v, i) => r[i] - v), ...more]; }
   for (;;) {
     planes = planes.map((p) => halved(p, w, h)); w = (w + 1) >> 1; h = (h + 1) >> 1; let shown = planes;
-    if (colour) { const [y, u, v] = planes, g = y.map((l, i) => l - ((u[i] + v[i]) >> 2)); shown = [g.map((l, i) => v[i] + l), g, g.map((l, i) => u[i] + l)]; }
+    if (colour) { const [y, u, v, ...more] = planes, g = y.map((l, i) => l - ((u[i] + v[i]) >> 2)); shown = [g.map((l, i) => v[i] + l), g, g.map((l, i) => u[i] + l), ...more]; }
     const out = new all.constructor(w * h * comps); for (let i = 0; i < out.length; i++) out[i] = Math.max(least, Math.min(most, shown[i % comps][(i / comps) | 0]));
     yield Buffer.from(out.buffer);
   }

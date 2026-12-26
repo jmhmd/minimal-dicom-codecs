@@ -1,39 +1,28 @@
-// Decodes a codestream, a few rows at a time, at its full size or with width and height halved a number of times.
+// A row of the finished image asks the resolution below for the rows that it depends on, down to the code blocks. So memory grows with the
+// width of an image, not with its area. For that, all packet headers that matter are read first, into a table of blocks.
 //
-// All packet headers that matter are read first, into a table of code blocks. After that every resolution keeps one row
-// of code blocks for each of its bands, and the few rows of its image that the wavelet still needs. Asking
-// for a row of the finished image makes each resolution take the steps, and decode the blocks, that the row
-// depends on. So the memory needed grows with the width of an image, not with its area.
+// Samples have 16 bits as long as that is certain to be enough, which it is for most images, even those stored with 16 bits. Otherwise
+// everything is widened on the spot, in the middle of a frame if need be: see `low_row` and `step`.
 //
-// Samples have 16 bits as long as that is certain to be enough, which it is for most images, even those
-// stored with 16 bits: see `low_row` and `step`. Otherwise everything is widened on the spot.
-//
-// The scope is what OpenJPH writes for single images and what DICOM allows: one tile that starts at
-// 0,0, one quality layer, HT code blocks, components of equal size and up to 16 bits. Everything else
-// is refused with `Unsupported`, never decoded wrongly. A frame with one bad block is refused too.
-//
-// A smaller size needs only the packets of its own resolution and of those below. In the usual orders, RPCL among them, these
-// come first, so the beginning of a frame is enough: see `breakpoints`.
+// Whatever is outside the scope is refused as `Unsupported`, never decoded wrongly.
 namespace htj2k
 
 @derive(Copy)
 pub enum FrameError {
-    /// The data contradicts itself.
     Damaged
-    /// Valid, but uses a feature this decoder does not have.
     Unsupported
-    /// The caller's memory is too small.
     Room
-    /// The data ends before the resolution asked for is complete.
     Short
+    NeedData
+    Gather
+    NeedRoom
 }
 
 priv const MAX_COMPONENTS: u64 = 4
 /// Keeps the memory for one frame well below the 4 GB that WebAssembly can address.
 priv const MAX_SAMPLES: u64 = 0x8000000
-/// Steps per component: LL and three bands for each of 32 levels.
+/// LL, and three bands for each of 32 levels.
 priv const STEPS: u64 = 97
-/// Blocks handed to the block decoder at once.
 priv const BATCH: u64 = 32
 /// Words per code block in the table: where its bytes start, their number (cleanup, then refinement in the high
 /// half), and its missing bit-planes and passes (in the second byte). All but the first are 0 for an empty block.
@@ -46,110 +35,110 @@ priv struct Header {
     comps: u64
     depth: u64
     signed: u64
-    /// Coding style flags: 1 precincts given, 2 SOP allowed, 4 EPH used.
     style: u64
     order: u64
     colour: u64
     levels: u64
-    /// Log2 of the code block size.
     xcb: u64
     ycb: u64
     causal: u64
-    /// 4 if blocks may be four samples wide.
+    /// 4 if blocks may be four samples wide: the block decoder writes eight.
     spill: u64
     reversible: u64
-    /// Log2 precinct sizes by resolution: width in the low half of the byte.
     precincts: [u8; 33]
-    /// Per component: guard bits, and whether its own marker set them.
     guard: [u8; 4]
     own: [u8; 4]
-    /// 1 if only exponents are given, for the reversible path, and how many steps there are.
     exact: [u8; 4]
     given: [u8; 4]
-    /// Per component and band: exponent << 11 | mantissa.
     steps: [u16; 388]
-    /// Per resolution: bytes from the start of the frame to the end of its last packet, or 0 if unknown. Until that packet's
-    /// header has been read, this is what the lengths of the tile-parts suggest.
+    /// Where each resolution's last packet ends. Until its header has been read, this is what the lengths of the tile-parts suggest, or 0.
     ends: [u32; 33]
 }
 
-/// One resolution: its size, where its samples are, and how far it has got. The components share all this,
-/// and their samples follow each other at a fixed distance.
 @derive(Copy)
 @repr(C)
 priv struct Level {
+    /// Upper bounds for samples of 16 bits, in each band so far, and `peak` in the finished rows, or just the last one of LL.
+    top: [u32; 4]
     w: u64
     h: u64
-    /// Rows of its low bands, which is the height of the resolution below.
     rows: u64
-    /// Log2 of the size of a code block, and how many the largest band has across and down.
     xcb: u64
     ycb: u64
     across: u64
     down: u64
-    /// Its first block in the table.
     table: u64
-    /// Its bands: first sample, samples per row, and samples from one band to the next.
+    /// In words of scratch memory. LL stands alone, so there `bank` leads to the next component.
     bands: u64
     stride: u64
     bank: u64
-    /// Its finished rows: first sample and samples per row.
-    ring: u64
-    pitch: u64
-    /// Vertical steps taken, and rows of the bands decoded.
     done: u64
     loaded: u64
-    /// Largest size of a sample so far, in finished rows and in each band, if samples have 16 bits.
+    ring: Ring
     peak: u32
-    top: [u32; 4]
+    /// 0 or 1, but not `bool`: Blood checks every `bool` in the state on each call from outside, which took 50 ns.
+    skipped: [u32; 4]
 }
 
-/// Everything a frame needs apart from the samples. Start from zeroed memory and reuse it.
 @repr(C)
 pub struct Decoder {
     priv blocks: Workspace
     priv hd: Header
     priv levels: [Level; 33]
-    /// The resolution to hand out: `hd.levels` for the full size.
+    /// Per resolution, component and high band. Bit `q` is set if row `q` of quads in the current blocks has anything but zeros. Not a part of
+    /// `Level`, where clearing it for every frame would cost a call out of WebAssembly per resolution.
+    priv nz: [u32; 396]
     priv top: u64
-    /// What one unit of each band is worth, for the lossy path: four bands for each resolution and component.
     priv steps: [f32; 528]
-    /// See `REALS`.
     priv reals: [f32; 9]
-    /// Blocks waiting to be decoded, and the band of each: four times its resolution, plus its kind.
+    priv mix: [u8; 144]
+    priv tail: [u8; 64]
     priv list: [u32; 384]
-    priv owner: [u8; 32]
+    priv owner: [u16; 32]
     priv queued: u64
-    /// Subtracted from every sample.
     priv middle: i32
-    /// 1 while the bands have 16-bit samples, and while the rings do.
     priv narrow: u64
     priv narrow_rings: u64
-    /// 1 if a block turned out to need more.
     priv over: u64
-    /// Words of scratch memory: where LL's blocks start, and the rings, which the bands follow.
     priv low: u64
     priv rings: u64
     priv need: u64
-    /// Per component: blocks in the table, samples in the rings and in the bands.
+    priv need_narrow: u64
+    priv part: u64
     priv blocks_each: u64
     priv rings_each: u64
     priv bands_each: u64
-    /// Where the first tile-part starts, and the next row to hand out.
     priv first: u64
     priv next: u64
     /// 0 no frame, or a failed one, 1 header read, 2 packets read.
     priv state: u64
+    /// Where to go on after a request for bytes or memory.
+    priv pkt_at: u64
+    priv pkt_end: u64
+    priv pkt_outer: u64
+    priv pkt_inner: u64
+    priv pkt_i: u64
+    priv req_off: u64
+    priv batch_bytes: u64
+    priv cur_r: u64
+    priv cur_c: u64
+    priv cur_b: u64
+    priv cur_x: u64
+    priv in_part_hdr: u32
+    priv gather_mode: u32
+    priv resuming: u32
+    priv need_widen: u32
+    priv window: u64
+    priv base: u64
+    priv total: u64
 }
 
 @inline(never)
 priv fn be16(d: [u8], at: u64) -> u64 { (d[at].to_u64() << 8) | d[at + 1].to_u64() }
 @inline(never)
 priv fn be32(d: [u8], at: u64) -> u64 { (be16(d, at) << 16) | be16(d, at + 2) }
-/// `x / 2^n`, rounded up.
 @inline(never) @overflow(wrap)
 priv fn shrink(x: u64, n: u64) -> u64 { (x + (1u64 << n) - 1) >> n }
-/// Reads a quantisation marker's body into one component's steps.
 @overflow(wrap)
 priv fn read_steps(mut hd: Header, c: u64, b: [u8]) fails { FrameError } {
     if b.len() < 2 { fail .Damaged }
@@ -173,8 +162,7 @@ priv fn read_steps(mut hd: Header, c: u64, b: [u8]) fails { FrameError } {
     }
 }
 
-/// Takes the body of a TLM marker, the lengths of all tile-parts, at its word. If every resolution has as many of them as the
-/// others, this says where each one ends. That helps to fetch part of a frame; decoding does not rely on it.
+/// Takes the marker at its word: only a host that fetches part of a frame relies on it, decoding does not.
 @overflow(wrap)
 priv fn expect_ends(mut hd: Header, b: [u8], first: u64) {
     if b.len() < 2 || hd.order > 2 { return }
@@ -189,14 +177,12 @@ priv fn expect_ends(mut hd: Header, b: [u8], first: u64) {
     }
 }
 
-/// Reads the main header and returns where the first tile-part starts.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
     if d.len() < 4 { fail .Short }
     if be32(d, 0) != 0xff4fff51 { fail .Damaged }
     let at: u64 = 2
     let seen: u64 = 0
-    // The only TLM marker, if there is one: where its body starts and ends.
     let (tlm, tlm_end) = (0u64, 0u64)
     hd.comps = 0
     for c in 0u64..MAX_COMPONENTS { hd.own[c] = 0 }
@@ -288,7 +274,7 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
     at
 }
 
-/// Width and height of a band. Band 0 is LL, which only resolution 0 has. The others are HL, LH and HH.
+/// Bands are LL, HL, LH and HH, in this order.
 @inline(never) @overflow(wrap)
 priv fn band_size(hd: Header, r: u64, b: u64) -> (u64, u64) {
     let n = hd.levels - r
@@ -298,25 +284,21 @@ priv fn band_size(hd: Header, r: u64, b: u64) -> (u64, u64) {
     (if (b & 1) != 0 { w - lw } else { lw }, if (b & 2) != 0 { h - lh } else { lh })
 }
 
-/// Bit-planes of a band.
 @inline(never) @overflow(wrap)
 priv fn planes_of(hd: Header, c: u64, r: u64, b: u64) -> u64 {
     hd.guard[c].to_u64() + (hd.steps[c * STEPS + (if r == 0 { 0 } else { 3 * r - 3 + b })] >> 11).to_u64() - 1
 }
 
-/// Log2 of a precinct's size in one direction, within a band.
 @inline(never) @overflow(wrap)
 priv fn precinct(hd: Header, r: u64, shift: u64) -> u64 { ((hd.precincts[r].to_u64() >> shift) & 15) - (if r == 0 { 0 } else { 1 }) }
 
-/// Plans the memory for a frame. In scratch memory lie the table of blocks, LL's blocks, the rings and the
-/// bands. Everything after the table is still free while packets are read, so the tag trees go there.
-///
-/// Resolutions above the one to hand out only get their part of the table: some of their packets may be in the way.
-@overflow(wrap)
+/// Everything after the table of blocks is still free while packets are read, so the tag trees go there. Resolutions above the one to hand
+/// out only get their part of the table: some of their packets may be in the way.
+@inline(never) @overflow(wrap)
 priv fn lay_out(mut f: Decoder) {
     let levels = f.hd.levels
     let turn: u64 = if f.hd.reversible == 1 { 4 } else { 6 }
-    let (table, rings, bands, tree) = (0u64, 0u64, 0u64, 0u64)
+    let (table, rings, bands, tree, packed) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for r in 0u64..levels + 1 {
         let (w, h) = (shrink(f.hd.w, levels - r), shrink(f.hd.h, levels - r))
         let (lw, lh) = band_size(f.hd, r, 0)
@@ -326,48 +308,97 @@ priv fn lay_out(mut f: Decoder) {
         // Room for two mirrored samples after each row, and for the four that a block four wide spills.
         let stride = (lw + f.hd.spill + 9) & ~7u64
         let bank = stride * ((std.num.min(1u64 << ycb, lh) + 1) & ~1u64)
-        // Two mirrored samples here too, and `SHIFT` that `row97` writes before the next row.
+        // Two mirrored samples here too, and `SHIFT` words that `row97` writes before the next row.
         let pitch = (w + 21) & ~15u64
         f.levels[r] = Level {
-            w, h, rows: lh, xcb, ycb, across, down, table, bands, stride, bank, ring: rings, pitch, done: 0, loaded: 0, peak: 0, top: [0; 4],
+            top: [0; 4], w, h, rows: lh, xcb, ycb, across, down, table, bands, stride, bank, done: 0, loaded: 0, ring: Ring { at: rings, pitch, turn: if r == 0 { 1 } else { turn } }, peak: 0, skipped: [0; 4],
         }
         table += across * down * (if r == 0 { 1 } else { 3 })
-        tree = std.num.max(tree, tree_size(std.num.min(across, 1u64 << (sx - xcb)), std.num.min(down, 1u64 << (sy - ycb))))
+        let (px, py) = (std.num.min(across, 1u64 << (sx - xcb)), std.num.min(down, 1u64 << (sy - ycb)))
+        tree = std.num.max(tree, tree_size(px, py))
         if r > f.top { continue }
+        packed = std.num.max(packed, px * py)
         rings += pitch * (if r == 0 { 1 } else { turn })
         if r > 0 { bands += 3 * bank }
+        if f.hd.reversible == 1 { continue }
+        let (first, last) = if r == 0 { (0u64, 0u64) } else { (1u64, 3u64) }
         for c in 0u64..f.hd.comps {
-            for b in 0u64..4 { f.steps[(c * 33 + r) * 4 + b] = if f.hd.reversible == 1 { 0.0 } else { step_size(f.hd, f.top, c, r, b) } }
+            for b in first..last + 1 { f.steps[(c * 33 + r) * 4 + b] = step_size(f.hd, f.top, c, r, b) }
         }
     }
     let comps = f.hd.comps
     f.blocks_each = table
-    f.rings_each = rings
-    f.bands_each = bands
+    // A packet header that the window cuts off is read again from its start, so the window has to hold the longest one there can be. For a
+    // block that is 150 bits, or 20 bytes with stuffing, and there are three bands. Real ones take two to four bytes.
+    f.part = if 64 * packed > STAGE_WINDOW { 0xffffffff } else { STAGE_WINDOW }
     // Rows of samples have to lie at multiples of 16 bytes to be fast, see `SHIFT`.
     f.low = (comps * table * ENTRY + 3) & ~3u64
     f.rings = f.low + comps * f.levels[0].bank
-    // The block decoder wants a whole row of room after the start of a block, and the wavelet a little more.
-    let end = f.rings + comps * (rings + bands) + f.levels[f.top].pitch + 32
-    f.need = std.num.max(end, f.low + tree)
+    // The block decoder wants a whole row of room after the start of a block, and the wavelet a little more. The last 66 words are for requests.
+    let tail = f.levels[f.top].ring.pitch + 98
+    let end = f.rings + comps * (rings + bands) + tail
+    f.need = std.num.max(end, f.low + tree + 66)
     f.narrow = if f.top == 0 { 0 } else { 1 }
     f.narrow_rings = f.narrow * f.hd.reversible
-    f.reals = REALS
+    // So far these count samples, and the first band and ring start at 0.
+    f.rings_each = rings >> f.narrow_rings
+    f.bands_each = bands >> f.narrow
+    let from = f.rings + comps * f.rings_each
+    f.need_narrow = std.num.max(from + comps * f.bands_each + tail, f.low + tree + 66)
+    for r in 0u64..f.top + 1 {
+        let v = f.levels[r]
+        f.levels[r].ring.at = f.rings + (v.ring.at >> f.narrow_rings) + (if f.hd.reversible == 1 { 0 } else { SHIFT })
+        f.levels[r].ring.pitch = v.ring.pitch >> f.narrow_rings
+        // LL holds the image's offset, so it always gets 32 bits.
+        if r == 0 { f.levels[0].bands = f.low; continue }
+        f.levels[r].bands = from + (v.bands >> f.narrow)
+        f.levels[r].stride = v.stride >> f.narrow
+        f.levels[r].bank = v.bank >> f.narrow
+    }
+    if f.reals[0] == 0.0 {
+        f.reals = REALS
+        for i in 0u64..144 { f.mix[i] = MIX[i >> 4][i & 15] }
+    }
     f.over = 0
     f.queued = 0
+    f.batch_bytes = 0
     f.next = 0
     f.middle = 0
+    f.gather_mode = 0
+    f.resuming = 0
+    f.need_widen = 0
+    f.window = 0
+    f.base = 0
+    rewind(mut f)
 }
 
-/// Packet header bits: the byte after `0xff` carries seven.
-@repr(C)
-priv struct Bits { at: u64, end: u64, last: u64, held: u64, left: u64 }
+priv fn rewind(mut f: Decoder) {
+    f.pkt_at = f.first
+    f.pkt_end = f.first
+    f.pkt_outer = 0
+    f.pkt_inner = 0
+    f.pkt_i = 0
+    f.in_part_hdr = 0
+}
 
+/// Reading past `stop` gives zeros and sets `failed`, so a header needs only one check, at its end.
+@repr(C)
+priv struct Bits { at: u64, stop: u64, last: u64, held: u64, left: u64, failed: bool }
+
+@inline(always) @overflow(wrap)
+priv fn bit(mut r: Bits, d: [u8]) -> u64 {
+    if r.left == 0 { return bits(mut r, d, 1) }
+    r.left -= 1
+    (r.held >> r.left) & 1
+}
 @inline(never) @overflow(wrap)
-priv fn bits(mut r: Bits, d: [u8], n: u64) -> u64 fails { FrameError } {
+priv fn bits(mut r: Bits, d: [u8], n: u64) -> u64 {
     while r.left < n {
-        if r.at >= r.end { fail .Damaged }
-        if r.at >= d.len() { fail .Short }
+        if r.at >= r.stop || r.at >= d.len() {
+            r.failed = true
+            r.stop = 0
+            return 0
+        }
         let more: u64 = if r.last == 0xff { 7 } else { 8 }
         r.last = d[r.at].to_u64()
         r.held = (r.held << more) | r.last
@@ -378,60 +409,75 @@ priv fn bits(mut r: Bits, d: [u8], n: u64) -> u64 fails { FrameError } {
     (r.held >> r.left) & ((1u64 << n) - 1)
 }
 
-/// Levels of a tag tree with `w` by `h` leaves above the leaves themselves. Halving either side, rounded up, that often leaves 1.
 @inline(always) @overflow(wrap)
 priv fn tree_depth(w: u64, h: u64) -> u64 { 64 - ((w - 1) | (h - 1)).leading_zeros() }
-/// Nodes on one of its levels, across or down, from the number of leaves.
 @inline(always) @overflow(wrap)
 priv fn nodes(leaves: u64, level: u64) -> u64 { ((leaves - 1) >> level) + 1 }
-/// Nodes altogether.
+/// Without the leaves: with a single layer each is read only once, so none has to be kept.
 @overflow(wrap)
 priv fn tree_size(w: u64, h: u64) -> u64 {
     let size: u64 = 0
-    for n in 0u64..tree_depth(w, h) + 1 { size += nodes(w, n) * nodes(h, n) }
+    for n in 1u64..tree_depth(w, h) + 1 { size += nodes(w, n) * nodes(h, n) }
     size
 }
 
-/// Reads what a tag tree says about leaf `x`,`y`: levels from the root down, each node at least its
-/// parent's value. `limit` stops the count: 1 for inclusion in the only layer. Two trees share the words of
-/// `tree`: inclusion in the low byte, missing bit-planes in the next. 0xff stands for a node not read yet.
+/// Two trees share the words of `tree`: inclusion in the low byte, missing bit-planes in the next. 0xff stands for a node not read yet.
+/// `size` is `tree_size(w, h)`. For three blocks of four the parent has been read.
+@inline(always) @overflow(wrap)
+priv fn tag(mut tree: [u32], mut r: Bits, d: [u8], w: u64, h: u64, size: u64, x: u64, y: u64, shift: u32, limit: u32) -> u64 {
+    let value: u32 = 0
+    if size > 0 {
+        value = (tree[size - nodes(w, 1) * (nodes(h, 1) - (y >> 1)) + (x >> 1)] >> shift) & 0xff
+        if value == 0xff { value = ancestors(mut tree, mut r, d, w, h, x, y, shift, limit) }
+    }
+    while value < limit && bit(mut r, d) == 0 { value += 1 }
+    value.to_u64()
+}
 @inline(never) @overflow(wrap)
-priv fn tag(mut tree: [u32], mut r: Bits, d: [u8], w: u64, h: u64, x: u64, y: u64, shift: u32, limit: u32) -> u64 fails { FrameError } {
+priv fn ancestors(mut tree: [u32], mut r: Bits, d: [u8], w: u64, h: u64, x: u64, y: u64, shift: u32, limit: u32) -> u32 {
     let n = tree_depth(w, h)
     let (at, value) = (0u64, 0u32)
-    loop {
+    while n > 0 {
         let across = nodes(w, n)
         let node = at + (y >> n) * across + (x >> n)
         if ((tree[node] >> shift) & 0xff) == 0xff {
-            while value < limit && bits(mut r, d, 1)? == 0 { value += 1 }
+            while value < limit && bit(mut r, d) == 0 { value += 1 }
             tree[node] = (tree[node] & ~(0xffu32 << shift)) | (value << shift)
         }
         value = (tree[node] >> shift) & 0xff
-        if n == 0 { return value.to_u64() }
         at += across * nodes(h, n)
         n -= 1
     }
+    value
 }
 
-/// Where the current tile-part's packets are. It may end later than the data.
 @repr(C)
 priv struct Part { at: u64, end: u64 }
 
-/// Reads one packet: fills in the table for the blocks of precinct `k` of a resolution of a component. The bodies may lie
-/// beyond the end of the data: then `p` does too.
+/// The bodies may lie beyond the end of the data: then `p` does too.
 @overflow(wrap)
 priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut m: [u32]) fails { FrameError } {
     let (at, end) = (p.at, p.end)
+    let (base, total) = (f.base, f.total)
+    let win_end = base + d.len()
+    // If the window ends in this header, the packet starts again with a window from here.
+    f.req_off = at
+    if at < base { fail .NeedData }
     // Neither marker can be mistaken for a packet header, where a byte of 0xff is never followed by one above 0x7f.
-    if (f.hd.style & 2) != 0 && at + 2 <= d.len() && be16(d, at) == 0xff91 { at += 6 }
-    let rd = Bits { at, end, last: 0, held: 0, left: 0 }
-    let there = bits(mut rd, d, 1)? != 0
+    if (f.hd.style & 2) != 0 && at + 2 <= total {
+        if at + 2 > win_end { fail .NeedData }
+        if be16(d, at - base) == 0xff91 { at += 6 }
+    }
+    let (stop, why): (u64, FrameError) = if end <= total && end <= win_end { (end, .Damaged) } else if total <= win_end { (total, .Short) } else { (win_end, .NeedData) }
+    let rd = Bits { at: at - base, stop: std.num.max(stop, base) - base, last: 0, held: 0, left: 0, failed: false }
+    let there = bits(mut rd, d, 1) != 0
+    if rd.failed { fail why }
     let halves: u64 = if r == 0 { 0 } else { 1 }
     let (xcb, ycb) = (f.levels[r].xcb, f.levels[r].ycb)
     let (sx, sy) = (precinct(f.hd, r, 0), precinct(f.hd, r, 4))
     let across = shrink(f.levels[r].w, sx + halves)
-    // The precinct's first block.
     let (x0, y0) = ((k % across) << (sx - xcb), (k / across) << (sy - ycb))
+    let mlen = m.len()
     // First the header, then the places of the bodies, which follow it.
     for bodies in 0u64..2 {
         for b in halves..3 * halves + 1 {
@@ -439,7 +485,8 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut
             let (tx, ty) = (shrink(bw, xcb), shrink(bh, ycb))
             if x0 >= tx || y0 >= ty { continue }
             let (nx, ny) = (std.num.min(1u64 << (sx - xcb), tx - x0), std.num.min(1u64 << (sy - ycb), ty - y0))
-            if bodies == 0 { for i in 0u64..tree_size(nx, ny) { m[f.low + i] = 0xffff } }
+            let size = tree_size(nx, ny)
+            if bodies == 0 { for i in 0u64..size { m[f.low + i] = 0xffff } }
             let most = planes_of(f.hd, c, r, b)
             for y in 0u64..ny {
                 for x in 0u64..nx {
@@ -451,24 +498,28 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut
                     }
                     m[e + 1] = 0
                     m[e + 2] = 0
-                    if !there || tag(mut m[f.low..f.need], mut rd, d, nx, ny, x, y, 0, 1)? != 0 { continue }
-                    let zeros = tag(mut m[f.low..f.need], mut rd, d, nx, ny, x, y, 8, 75)?
+                    if !there { continue }
+                    let inc = tag(mut m[f.low..mlen], mut rd, d, nx, ny, size, x, y, 0, 1)
+                    if rd.failed { fail why }
+                    if inc != 0 { continue }
+                    let zeros = tag(mut m[f.low..mlen], mut rd, d, nx, ny, size, x, y, 8, 75)
                     let passes: u64 = 1
-                    if bits(mut rd, d, 1)? != 0 {
-                        passes = 2 + bits(mut rd, d, 1)?
+                    if bit(mut rd, d) != 0 {
+                        passes = 2 + bit(mut rd, d)
                         if passes == 3 {
-                            passes += bits(mut rd, d, 2)?
-                            if passes == 6 { passes += bits(mut rd, d, 5)? }
-                            if passes == 37 { passes += bits(mut rd, d, 7)? }
+                            passes += bits(mut rd, d, 2)
+                            if passes == 6 { passes += bits(mut rd, d, 5) }
+                            if passes == 37 { passes += bits(mut rd, d, 7) }
                         }
                     }
                     // Passes beyond three stand for skipped bit-planes, three to a plane.
                     let skipped = (passes - 1) / 3
                     passes -= 3 * skipped
                     let wide: u64 = 3
-                    while bits(mut rd, d, 1)? != 0 { wide += 1; if wide > 32 { fail .Damaged } }
-                    let len1 = bits(mut rd, d, wide + 63 - (3 * skipped + 1).leading_zeros())?
-                    let len2 = if passes == 1 { 0 } else { bits(mut rd, d, wide + passes - 2)? }
+                    while bit(mut rd, d) != 0 { wide += 1; if wide > 32 { fail .Damaged } }
+                    let len1 = bits(mut rd, d, wide + 63 - (3 * skipped + 1).leading_zeros())
+                    let len2 = if passes == 1 { 0 } else { bits(mut rd, d, wide + passes - 2) }
+                    if rd.failed { fail why }
                     if zeros + skipped >= most || most > 30 || len1 > 65535 || len2 > 65535 { fail .Damaged }
                     m[e + 1] = (len1 | (len2 << 16)).to_u32()
                     m[e + 2] = (zeros + skipped + (passes << 8)).to_u32()
@@ -477,49 +528,62 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut
         }
         if bodies == 0 {
             // A header may not end in 0xff: a stuffed byte follows.
-            at = rd.at + (if rd.last == 0xff { 1 } else { 0 })
-            if (f.hd.style & 4) != 0 && at + 2 <= d.len() && be16(d, at) == 0xff92 { at += 2 }
+            at = base + rd.at + (if rd.last == 0xff { 1 } else { 0 })
+            if (f.hd.style & 4) != 0 && at + 2 <= total {
+                if at + 2 > win_end { fail .NeedData }
+                if be16(d, at - base) == 0xff92 { at += 2 }
+            }
         }
     }
     if at > end { fail .Damaged }
     p.at = at
 }
 
-/// Moves on to the next tile-part.
-@overflow(wrap)
-priv fn next_part(mut p: Part, d: [u8]) fails { FrameError } {
-    let at = p.end
-    if at + 2 > d.len() { fail .Short }
-    // A frame that ends here properly lacks something: more data would not help.
-    if be16(d, at) != 0xff90 { fail .Damaged }
-    if at + 12 > d.len() { fail .Short }
-    if be32(d, at + 2) != 0xa0000 { fail .Damaged }
-    let size = be32(d, at + 6)
-    // Without a length, it is the last one and goes on to the end of the frame, wherever that is.
-    p.end = at + (if size == 0 { 1u64 << 40 } else { size })
-    at += 12
+@inline(never) @overflow(wrap)
+priv fn next_part(mut f: Decoder, mut p: Part, d: [u8]) fails { FrameError } {
+    let (base, total) = (f.base, f.total)
+    let win_end = base + d.len()
+    let at = if f.in_part_hdr != 0 { p.at } else { p.end }
+    if f.in_part_hdr == 0 {
+        if at + 2 > total { fail .Short }
+        if at < base || at + 2 > win_end { f.req_off = at; fail .NeedData }
+        // A frame that ends here properly lacks something: more data would not help.
+        if be16(d, at - base) != 0xff90 { fail .Damaged }
+        if at + 12 > total { fail .Short }
+        if at + 12 > win_end { f.req_off = at; fail .NeedData }
+        if be32(d, at - base + 2) != 0xa0000 { fail .Damaged }
+        let size = be32(d, at - base + 6)
+        // Without a length, it is the last one and goes on to the end of the frame, wherever that is.
+        p.end = at + (if size == 0 { 1u64 << 40 } else { size })
+        at += 12
+        f.in_part_hdr = 1
+    }
     loop {
         if at + 2 > p.end { fail .Damaged }
-        if at + 2 > d.len() { fail .Short }
-        let marker = be16(d, at)
+        if at + 2 > total { fail .Short }
+        if at < base || at + 2 > win_end { p.at = at; f.req_off = at; fail .NeedData }
+        let marker = be16(d, at - base)
         if marker == 0xff93 { break }
         // Comments and packet lengths carry nothing needed here; the rest would change the coding.
         if marker != 0xff64 && marker != 0xff58 { fail .Unsupported }
-        if at + 4 > d.len() { fail .Short }
-        at += 2 + be16(d, at + 2)
+        if at + 4 > total { fail .Short }
+        if at + 4 > win_end { p.at = at; f.req_off = at; fail .NeedData }
+        at += 2 + be16(d, at - base + 2)
     }
+    f.in_part_hdr = 0
     p.at = at + 2
 }
 
-/// Reads the packets up to the last one of the resolution to hand out.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn read_packets(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
-    let p = Part { at: f.first, end: f.first }
+    let p = Part { at: f.pkt_at, end: f.pkt_end }
     let count = f.hd.levels + 1
     let comps = f.hd.comps
     let by_component = f.hd.order > 2
-    for outer in 0u64..(if by_component { comps } else { f.top + 1 }) {
-        for inner in 0u64..(if by_component { count } else { 1 }) {
+    let (so, si, sk) = (f.pkt_outer, f.pkt_inner, f.pkt_i)
+    for outer in so..(if by_component { comps } else { f.top + 1 }) {
+        let inner0 = if outer == so { si } else { 0u64 }
+        for inner in inner0..(if by_component { count } else { 1 }) {
             let r = if by_component { inner } else { outer }
             if r > f.top && outer + 1 == comps { return }
             let (ppx, ppy) = ((f.hd.precincts[r] & 15).to_u64(), (f.hd.precincts[r] >> 4).to_u64())
@@ -528,93 +592,150 @@ priv fn read_packets(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError }
             // Position before resolution: only simple when there is one position.
             if by_component && precincts != 1 { fail .Unsupported }
             let each = if by_component { 1 } else { precincts * comps }
-            for i in 0u64..each {
+            let i0 = if outer == so && inner == si { sk } else { 0u64 }
+            for i in i0..each {
                 let (c, k) = if by_component { (outer, 0u64) }
                     else if f.hd.order == 2 { (i % comps, i / comps) }
                     else { (i / precincts, i % precincts) }
-                while p.at >= p.end { next_part(mut p, d)? }
-                packet(mut f, d, mut p, r, c, k, mut m)?
+                f.pkt_outer = outer; f.pkt_inner = inner; f.pkt_i = i
+                try {
+                    while p.at >= p.end || f.in_part_hdr != 0 { next_part(mut f, mut p, d)? }
+                    packet(mut f, d, mut p, r, c, k, mut m)?
+                } catch {
+                    FrameError.NeedData => { f.pkt_at = p.at; f.pkt_end = p.end; fail .NeedData }
+                    _ => ?
+                }
                 // Known before its last bytes are there.
                 if i + 1 == each && (!by_component || c + 1 == comps) { f.hd.ends[r] = std.num.min(p.at, 0xffffffff).to_u32() }
-                if p.at > d.len() { fail .Short }
+                if p.at > f.total { fail .Short }
             }
         }
     }
 }
 
-/// First word of a component's row `y` of resolution `r`, among its finished rows.
-@inline(always) @overflow(wrap)
-priv fn ring_of(f: Decoder, c: u64, r: u64) -> Ring {
-    let n = f.narrow_rings
-    Ring {
-        at: f.rings + ((c * f.rings_each + f.levels[r].ring) >> n) + (if f.hd.reversible == 1 { 0 } else { SHIFT }), pitch: f.levels[r].pitch >> n,
-        turn: if r == 0 { 1 } else if f.hd.reversible == 1 { 4 } else { 6 },
-    }
-}
-
-/// First word of row `y` of a component's first band at resolution `r`.
 @inline(always) @overflow(wrap)
 priv fn band_row(f: Decoder, c: u64, r: u64, y: u64) -> u64 {
-    let v = y & ((1u64 << f.levels[r].ycb) - 1)
-    if r == 0 { return f.low + c * f.levels[0].bank + v * f.levels[0].stride }
-    f.rings + ((f.hd.comps * f.rings_each) >> f.narrow_rings) + ((c * f.bands_each + f.levels[r].bands + v * f.levels[r].stride) >> f.narrow)
+    f.levels[r].bands + c * (if r == 0 { f.levels[0].bank } else { f.bands_each }) + (y & ((1u64 << f.levels[r].ycb) - 1)) * f.levels[r].stride
 }
 
-/// Turns every 16-bit sample into a 32-bit one. Memory is laid out in samples, so each just moves to twice its
-/// distance from the start; going from the end down, nothing is overwritten before it has moved.
+/// From the end down, so that nothing is overwritten before it has moved.
 @inline(never) @overflow(wrap)
-priv fn widen_all(mut f: Decoder, mut m: [u32]) {
+priv fn widen_all(mut f: Decoder, mut m: [u32]) fails { FrameError } {
+    if m.len() < f.need {
+        f.need_widen = 1
+        fail .NeedRoom
+    }
     let (rings, bands) = (f.hd.comps * f.rings_each, f.hd.comps * f.bands_each)
     let (from, count) = if f.narrow_rings != 0 { (f.rings, rings + bands) } else { (f.rings + rings, bands) }
-    let x = (count + 7) & ~7u64
+    let x = (2 * count + 7) & ~7u64
     while x > 0 {
         x -= 8
         let t: [u8; 32] = [0; 32]
         std.simd.i32x8.store(std.simd.i32x8.widen_i16(i16_of(bytes_of_u32(std.simd.u32x4.load_slice(m, from + (x >> 1))))), mut t, 0)
         std.simd.u32x8.store_slice(std.simd.u32x8.load(t, 0), mut m, from + x)
     }
+    spread(mut f, from)
+}
+@overflow(wrap)
+priv fn spread(mut f: Decoder, from: u64) {
+    let by = f.narrow_rings
+    for r in 0u64..f.top + 1 {
+        let v = f.levels[r]
+        f.levels[r].ring.at = (v.ring.at << by) - from * by
+        f.levels[r].ring.pitch = v.ring.pitch << by
+        if r == 0 { continue }
+        f.levels[r].bands = 2 * v.bands - from
+        f.levels[r].stride = 2 * v.stride
+        f.levels[r].bank = 2 * v.bank
+    }
+    f.rings_each = f.rings_each << by
+    f.bands_each = 2 * f.bands_each
     f.narrow = 0
     f.narrow_rings = 0
 }
 
-/// Decodes the queued blocks and notes the largest sizes in their bands.
-@overflow(wrap)
-priv fn flush(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
+/// What `base` is when the window holds the blocks asked for, one after another.
+priv const GATHERED: u64 = 0xffffffff
+/// As much as 32 blocks of 64x64 samples take with 16 bits each.
+priv const STAGE_WINDOW: u64 = 262144
+
+@inline(never) @overflow(wrap)
+priv fn flush_ready(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
     let n = f.queued
     f.queued = 0
+    f.batch_bytes = 0
     if n == 0 { return }
     decode_blocks(mut f.blocks, d, mut f.list[0..n * BLOCK_WORDS], mut m)
     for i in 0u64..n {
         let status = f.list[i * BLOCK_WORDS + 11]
         if (status & 0xff) == 4 { f.over = 1 } else if (status & 0xff) != 0 { fail .Damaged }
-        let (r, b) = ((f.owner[i] >> 2).to_u64(), (f.owner[i] & 3).to_u64())
+        let o = f.owner[i].to_u64()
+        let (r, c, b) = (o >> 4, (o >> 2) & 3, o & 3)
         f.levels[r].top[b] = std.num.max(f.levels[r].top[b], status >> 8)
+        if b > 0 { f.nz[r * 12 + c * 3 + (b - 1)] |= f.blocks.row_nz[i] }
     }
 }
 
-/// Whether a resolution has used up its blocks and has more.
-@inline(always)
+@inline(never) @overflow(wrap)
+priv fn flush(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
+    let (base, total) = (f.base, f.total)
+    let n = f.queued
+    if n == 0 { return }
+    let in_win = base != GATHERED
+    let win_end = base + d.len()
+    if in_win {
+        for i in 0u64..n {
+            let off = f.list[i * BLOCK_WORDS].to_u64()
+            let blen = f.list[i * BLOCK_WORDS + 1].to_u64() + f.list[i * BLOCK_WORDS + 2].to_u64()
+            if off < base || off + blen > win_end { in_win = false; break }
+        }
+    }
+    if in_win {
+        if base != 0 {
+            for i in 0u64..n { f.list[i * BLOCK_WORDS] = (f.list[i * BLOCK_WORDS].to_u64() - base).to_u32() }
+        }
+        flush_ready(mut f, d, mut m)?
+        return
+    }
+    if m.len() < 66 { fail .Room }
+    let mb = m.len() - 66
+    m[mb + 1] = n.to_u32()
+    for i in 0u64..n {
+        let off = f.list[i * BLOCK_WORDS].to_u64()
+        let blen = f.list[i * BLOCK_WORDS + 1].to_u64() + f.list[i * BLOCK_WORDS + 2].to_u64()
+        if off + blen > total { fail .Short }
+        m[mb + 2 + 2 * i] = off.to_u32()
+        m[mb + 3 + 2 * i] = blen.to_u32()
+    }
+    f.gather_mode = 1
+    f.resuming = 1
+    fail .Gather
+}
+
+@inline(never)
 priv fn is_dry(f: Decoder, r: u64) -> bool { f.levels[r].done == f.levels[r].loaded && f.levels[r].loaded < f.levels[r].rows }
 
-/// Decodes the next row of blocks for every resolution that has used up its last one. Few of them are due at
-/// once, but the first time all are, and the block decoder works best on many blocks.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
-    for r in 0u64..f.top + 1 {
+    let windowed = f.base != 0 || d.len() < f.total
+    // After a request it goes on where that was made.
+    let (r0, c0, b0, x0) = if f.resuming != 0 { (f.cur_r, f.cur_c, f.cur_b, f.cur_x) } else { (0u64, 0u64, 0u64, 0u64) }
+    for r in r0..f.top + 1 {
         if !is_dry(f, r) { continue }
+        if r > r0 { for k in 0u64..3 { std.simd.u32x4.store_slice(v4(0), mut f.nz, r * 12 + 4 * k) } }
         let v = f.levels[r]
         let halves: u64 = if r == 0 { 0 } else { 1 }
-        // LL holds the image's offset, so it always gets 32 bits.
         let n = f.narrow * halves
-        for c in 0u64..f.hd.comps {
-            for b in halves..3 * halves + 1 {
+        for c in c0..f.hd.comps {
+            for b in std.num.max(b0, halves)..3 * halves + 1 {
                 let (bw, bh) = band_size(f.hd, r, b)
                 if v.loaded >= bh { continue }
                 let ch = std.num.min(1u64 << v.ycb, bh - v.loaded)
                 let most = planes_of(f.hd, c, r, b)
                 let down = if f.hd.reversible == 1 { 31 - most } else { spare_bits(most) }
-                let start = (band_row(f, c, r, v.loaded) << n) + (b - halves) * v.bank
-                for x in 0u64..shrink(bw, v.xcb) {
+                // In samples.
+                let start = (band_row(f, c, r, v.loaded) + (b - halves) * v.bank) << n
+                for x in x0..shrink(bw, v.xcb) {
                     let e = (c * f.blocks_each + v.table + ((b - halves) * v.down + (v.loaded >> v.ycb)) * v.across + x) * ENTRY
                     let cw = std.num.min(1u64 << v.xcb, bw - (x << v.xcb))
                     let to = start + (x << v.xcb)
@@ -623,37 +744,53 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
                         // neighbour only ever spills zeros.
                         if v.loaded > 0 && m[e + 2 - v.across * ENTRY] == 0 { continue }
                         for y in 0u64..ch {
-                            for i in 0u64..(words(cw, n != 0) + 3) >> 2 { std.simd.u32x4.store_slice(v4(0), mut m, ((to + y * v.stride) >> n) + 4 * i) }
+                            for i in 0u64..(words(cw, n != 0) + 3) >> 2 { std.simd.u32x4.store_slice(v4(0), mut m, (to >> n) + y * v.stride + 4 * i) }
                         }
                         continue
                     }
+                    let blen = (m[e + 1] & 0xffff).to_u64() + (m[e + 1] >> 16).to_u64()
+                    if windowed && f.queued > 0 && f.batch_bytes + blen > STAGE_WINDOW {
+                        f.cur_r = r; f.cur_c = c; f.cur_b = b; f.cur_x = x
+                        flush(mut f, d, mut m)?
+                        if f.over != 0 { return }
+                    }
                     let entry = [
                         m[e], m[e + 1] & 0xffff, m[e + 1] >> 16, cw.to_u32(), ch.to_u32(), m[e + 2] & 0xff, m[e + 2] >> 8,
-                        (f.hd.causal + 2 * n).to_u32(), to.to_u32(), v.stride.to_u32(), down.to_u32(),
+                        (f.hd.causal + 2 * n).to_u32(), to.to_u32(), (v.stride << n).to_u32(), down.to_u32(),
                     ]
                     for i in 0u64..11 { f.list[f.queued * BLOCK_WORDS + i] = entry[i] }
-                    f.owner[f.queued] = (4 * r + b).to_u8()
+                    f.owner[f.queued] = ((r << 4) | (c << 2) | b).to_u16()
                     f.queued += 1
-                    if f.queued == BATCH { flush(mut f, d, mut m)? }
+                    f.batch_bytes += blen
+                    if f.queued == BATCH {
+                        f.cur_r = r; f.cur_c = c; f.cur_b = b; f.cur_x = x + 1
+                        flush(mut f, d, mut m)?
+                        if f.over != 0 { return }
+                    }
                 }
+                x0 = 0
             }
+            b0 = 0
         }
+        c0 = 0
     }
+    f.cur_r = f.top + 1
     flush(mut f, d, mut m)?
+    f.resuming = 0
 }
 
 @overflow(wrap)
 priv fn refill(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
-    load_blocks(mut f, d, mut m)?
+    if f.over == 0 { load_blocks(mut f, d, mut m)? }
     if f.over != 0 {
         f.over = 0
-        widen_all(mut f, mut m)
+        f.resuming = 0
+        widen_all(mut f, mut m)?
         load_blocks(mut f, d, mut m)?
     }
     for r in 0u64..f.top + 1 { if is_dry(f, r) { f.levels[r].loaded += 1u64 << f.levels[r].ycb } }
 }
 
-/// Largest size among `w` samples of 16 bits.
 @inline(never) @overflow(wrap)
 priv fn peak_of(m: [u32], at: u64, w: u64) -> u32 {
     let (lo, hi) = (v8(0), v8(0))
@@ -673,18 +810,22 @@ priv fn peak_of(m: [u32], at: u64, w: u64) -> u32 {
     peak.to_u32()
 }
 
-/// Makes row `y` of LL the one row of resolution 0: as floats, or less the middle of their range.
-///
-/// Adding a constant to LL adds the same to every sample of the image, exactly, because the 5/3 steps round
-/// down. Images stored in 16 unsigned bits rarely fill them, and then lie far from zero: without their middle
-/// they fit 16-bit samples.
+@inline(never) @overflow(wrap)
+priv fn measure(f: Decoder, m: [u32], r: u64, k: u64) -> u32 {
+    let peak: u32 = 0
+    for c in 0u64..f.hd.comps { peak = std.num.max(peak, peak_of(m, row_at(f.levels[r].ring, k) + c * f.rings_each, f.levels[r].w)) }
+    peak
+}
+
+/// Adding a constant to LL adds the same to every sample of the image, exactly, because the 5/3 steps round down. Images stored in 16
+/// unsigned bits rarely fill them, and then lie far from zero: without the middle of their range they fit samples of 16 bits.
 @overflow(wrap)
 priv fn low_row(mut f: Decoder, d: [u8], mut m: [u32], y: u64) fails { FrameError } {
     f.levels[0].done = y
     if is_dry(f, 0) { refill(mut f, d, mut m)? }
     let w = f.levels[0].w
     if f.hd.reversible == 0 {
-        for c in 0u64..f.hd.comps { fetch97(mut m, band_row(f, c, 0, y), ring_of(f, c, 0).at, w, f.steps[c * 132]) }
+        for c in 0u64..f.hd.comps { fetch97(mut m, band_row(f, c, 0, y), f.levels[0].ring.at + c * f.rings_each, w, f.steps[c * 132]) }
         return
     }
     // The first row of blocks decides on the middle. The colour transform would not keep it.
@@ -701,58 +842,64 @@ priv fn low_row(mut f: Decoder, d: [u8], mut m: [u32], y: u64) fails { FrameErro
     }
     if y == 0 && f.narrow != 0 && f.hd.colour == 0 { f.middle = std.num.max(std.num.min((lo + hi) >> 1, 32767), -32768) }
     let mid = f.middle
-    f.levels[0].peak = std.num.max(f.levels[0].peak, std.num.max(hi - mid, mid - lo).to_u32())
-    if f.narrow != 0 && f.levels[0].peak > 32767 { widen_all(mut f, mut m) }
+    f.levels[0].peak = std.num.max(hi - mid, mid - lo).to_u32()
+    if f.narrow != 0 && f.levels[0].peak > 32767 { widen_all(mut f, mut m)? }
     for c in 0u64..f.hd.comps {
-        let (from, to) = (band_row(f, c, 0, y), ring_of(f, c, 0).at)
+        let (from, to) = (band_row(f, c, 0, y), f.levels[0].ring.at + c * f.rings_each)
         for x in 0u64..w { put(mut m, to, x, m[from + x].to_i32() - mid, f.narrow != 0) }
     }
 }
 
-/// Finishes rows of resolution `r` until row `y` is among them. Rows must be asked for in order.
+@inline(always) @overflow(wrap)
+priv fn is_behind(f: Decoder, r: u64, y: u64) -> bool { f.levels[r].done <= (y + (if f.hd.reversible == 1 { 1u64 } else { 3 })) >> 1 }
+
 @overflow(wrap)
 priv fn finish(mut f: Decoder, d: [u8], mut m: [u32], r: u64, y: u64) fails { FrameError } {
     if r == 0 {
         low_row(mut f, d, mut m, y)?
         return
     }
-    let behind: u64 = if f.hd.reversible == 1 { 1 } else { 3 }
-    while f.levels[r].done <= (y + behind) >> 1 { step(mut f, d, mut m, r)? }
+    while is_behind(f, r, y) { step(mut f, d, mut m, r)? }
 }
 
-/// Takes the next vertical step of resolution `r`, once the rows that it brings in are there.
 @overflow(wrap)
 priv fn step(mut f: Decoder, d: [u8], mut m: [u32], r: u64) fails { FrameError } {
     let k = f.levels[r].done
     if k < f.levels[r].rows {
-        finish(mut f, d, mut m, r - 1, k)?
-        if is_dry(f, r) { refill(mut f, d, mut m)? }
+        if r == 1 || is_behind(f, r - 1, k) { finish(mut f, d, mut m, r - 1, k)? }
+        if k == f.levels[r].loaded { refill(mut f, d, mut m)? }
         if f.narrow_rings != 0 {
-            if r > 1 {
-                for c in 0u64..f.hd.comps { f.levels[r - 1].peak = std.num.max(f.levels[r - 1].peak, peak_of(m, row_at(ring_of(f, c, r - 1), k), f.levels[r - 1].w)) }
-            }
-            // A sum of two samples of HL, or of two of LH and HH combined, must fit, and so must every result: at most
-            // the sum of all four bands. The colour transform adds up three of those.
+            // A sum of two samples of HL, or of two of LH and HH combined, must fit, and so must every result: at most the sum of all four
+            // bands. The colour transform adds up three of those. Upper bounds usually settle it. Otherwise row `k` below is measured. The one before
+            // it goes into this step too, but passed the last one with the same bands or less, and the only row made of both takes half of each.
             let t = f.levels[r].top
-            let all = f.levels[r - 1].peak + t[1] + t[2] + t[3] + 8
-            if t[1] > 16000 || t[2] + t[3] > 16000 || all > (if r == f.top && f.hd.colour == 1 { 10000 } else { 32767 }) { widen_all(mut f, mut m) }
+            let bands = t[1] + t[2] + t[3] + 8
+            let most: u32 = if r == f.top && f.hd.colour == 1 { 10000 } else { 32767 }
+            let all = f.levels[r - 1].peak + bands
+            if all > most && r > 1 { all = measure(f, m, r - 1, k) + bands }
+            if t[1] > 16000 || t[2] + t[3] > 16000 || all > most { widen_all(mut f, mut m)? }
+            f.levels[r].peak = std.num.max(f.levels[r].peak, all)
         }
     }
     let (w, h, n) = (f.levels[r].w, f.levels[r].h, f.narrow != 0)
-    let bank = f.levels[r].bank >> f.narrow
+    let v = f.levels[r]
+    let (low, high) = (row_at(f.levels[r - 1].ring, k), band_row(f, 0, r, k))
+    let line = ((k & ((1u64 << f.levels[r].ycb) - 1)) >> 1).to_u32()
     for c in 0u64..f.hd.comps {
-        let (low, high, ring) = (row_at(ring_of(f, c, r - 1), k), band_row(f, c, r, k), ring_of(f, c, r))
+        let (low, high, ring) = (low + c * f.rings_each, high + c * f.bands_each, Ring { at: v.ring.at + c * f.rings_each, pitch: v.ring.pitch, turn: v.ring.turn })
+        let i = r * 12 + c * 3
+        let full = if line < 32 { ((f.nz[i] >> line) & 1) | (((f.nz[i + 1] >> line) & 1) << 1) | (((f.nz[i + 2] >> line) & 1) << 2) } else { 7u32 }
         if f.hd.reversible == 1 {
-            step53(mut m, low, high, bank, ring, k, w, h, n)
+            step53(mut m, low, high, v.bank, ring, k, w, h, n, full)
         } else {
             let s = (c * 33 + r) * 4
-            step97(mut m, low, high, bank, ring, k, w, h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], f.reals, n)
+            let skipped = step97(mut m, low, high, v.bank, ring, k, w, h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], f.reals, n, full, f.levels[r].skipped[c] != 0)
+            f.levels[r].skipped[c] = if skipped { 1 } else { 0 }
         }
     }
     f.levels[r].done = k + 1
 }
 
-/// Undoes the colour transform for one vector of pixels.
 @inline(always) @overflow(wrap)
 priv fn unmix(p: Four, reals: [f32; 9], kind: u64) -> Four {
     if kind != REAL {
@@ -764,8 +911,8 @@ priv fn unmix(p: Four, reals: [f32; 9], kind: u64) -> Four {
     let g = add_mul(add_mul(l, v, reals[5]), u, reals[6])
     Four { a: bytes_of_f32(add_mul(l, v, reals[4])), b: bytes_of_f32(g), c: bytes_of_f32(add_mul(l, u, reals[7])), d: p.d }
 }
-/// Clamps one vector of samples. The low 16 bits of each are then right: floats are rounded by adding 1.5 * 2^23, which leaves the
-/// nearest integer there. `lo` and `hi` have had the same added, and bits of floats, taken as integers, are in the order of the floats.
+/// Adding 1.5 * 2^23 leaves the nearest integer in a float's low 16 bits. `lo` and `hi` have had the same added: bits of floats, taken as
+/// integers, are in the order of the floats.
 @inline(always)
 priv fn settle(v: simd<u8, 16>, k: Limits, kind: u64) -> simd<i16, 8> {
     if kind == SMALL { return std.simd.i16x8.max(std.simd.i16x8.min(i16_of(v), i16_of(k.hi)), i16_of(k.lo)) }
@@ -773,96 +920,194 @@ priv fn settle(v: simd<u8, 16>, k: Limits, kind: u64) -> simd<i16, 8> {
     i16_of(bytes_of_i32(std.simd.i32x4.max(std.simd.i32x4.min(v, i32_of(k.hi)), i32_of(k.lo))))
 }
 
-/// What `pack` needs to know.
 @derive(Copy)
-priv struct Pixels { at: [u64; 4], from: u64, end: u64, comps: u64, bytes: u64, colour: bool, lo: i32, hi: i32, lift: i16, reals: [f32; 9] }
+priv struct Pixels { at: [u64; 4], from: u64, end: u64, comps: u64, bytes: u64, colour: bool, lo: i32, hi: i32, lift: i16 }
 
-/// Turns pixels `from` to `end` of a finished row into bytes at the start of `out`: undoes the colour transform, clamps,
-/// shifts and interleaves. It takes eight pixels at a time, so it writes up to seven too many.
 @inline(never)
-priv fn pack(m: [u32], p: Pixels, mut out: [u8], kind: u64) {
-    let all = m.len()
-    if kind == SMALL { packs(m[0..all], p, mut out, SMALL) } else if kind == LARGE { packs(m[0..all], p, mut out, LARGE) } else { packs(m[0..all], p, mut out, REAL) }
+priv fn pack(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8], kind: u64) {
+    if p.comps == 2 || p.comps == 4 || (kind == LARGE && p.bytes == 1) { pack_rare(m, p, reals, mut out, kind) }
+    else if kind == SMALL { pack_small(m, p, reals, mix, mut out) }
+    else if kind == LARGE { pack_large(m, p, reals, mix, mut out) }
+    else { pack_real(m, p, reals, mix, mut out) }
 }
+@inline(never)
+priv fn pack_small(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8]) { let all = m.len(); packs(m[0..all], p, reals, mix, mut out, SMALL) }
+@inline(never)
+priv fn pack_large(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8]) { let all = m.len(); packs(m[0..all], p, reals, mix, mut out, LARGE) }
+@inline(never)
+priv fn pack_real(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8]) { let all = m.len(); packs(m[0..all], p, reals, mix, mut out, REAL) }
 @inline(always) @overflow(wrap)
-priv fn packs(m: [u32], p: Pixels, mut out: [u8], kind: u64) {
+priv fn packs(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8], kind: u64) {
     let (lo, hi) = if kind == SMALL {
         (splat(std.num.max(p.lo, -32768), true), splat(std.num.min(p.hi, 32767), true))
     } else if kind == LARGE {
         (splat(p.lo, false), splat(p.hi, false))
     } else {
-        (bytes_of_f32(std.simd.f32x4.splat(p.lo.to_f32() + p.reals[8])), bytes_of_f32(std.simd.f32x4.splat(p.hi.to_f32() + p.reals[8])))
+        (bytes_of_f32(std.simd.f32x4.splat(p.lo.to_f32() + reals[8])), bytes_of_f32(std.simd.f32x4.splat(p.hi.to_f32() + reals[8])))
     }
-    let k = Limits { lo, hi, lift: v8(p.lift), reals: p.reals }
+    let k = Limits { lo, hi, lift: v8(p.lift), reals }
     let rounds = (((p.end - p.from) & 0xfffff) + 7) >> 3
-    // Eight samples take four words or eight.
     let from = if kind == SMALL { p.from >> 1 } else { p.from }
-    let (r0, r1, r2, r3) = (p.at[0] + from, p.at[1] + from, p.at[2] + from, p.at[3] + from)
+    let (r0, r1, r2) = (p.at[0] + from, p.at[1] + from, p.at[2] + from)
     if p.comps == 1 {
         if kind == SMALL { grey16(m, r0, rounds, p.bytes, k, mut out) } else { grey32(m, r0, rounds, p.bytes, k, mut out, kind) }
-        return
-    }
-    if NATIVE && p.comps == 3 {
-        colours(m, [r0, r1, r2], rounds, p, k, mut out, kind)
-        return
-    }
-    let size = p.comps * p.bytes
-    let to: u64 = 0
-    if kind == SMALL {
-        assert r0 <= m.len() && 4 * rounds <= m.len() - r0 && r1 <= m.len() && 4 * rounds <= m.len() - r1
-        assert r2 <= m.len() && 4 * rounds <= m.len() - r2 && r3 <= m.len() && 4 * rounds <= m.len() - r3
-        for i in 0u64..rounds {
-            let v = Four {
-                a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 4 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 4 * i)),
-                c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 4 * i)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 4 * i)),
-            }
-            mingle(v, v, k, p, mut out[to..to + 8 * size], kind)
-            to += 8 * size
-        }
-        return
-    }
-    assert r0 <= m.len() && 8 * rounds <= m.len() - r0 && r1 <= m.len() && 8 * rounds <= m.len() - r1
-    assert r2 <= m.len() && 8 * rounds <= m.len() - r2 && r3 <= m.len() && 8 * rounds <= m.len() - r3
-    for i in 0u64..rounds {
-        let v = Four {
-            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i)),
-            c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 8 * i)),
-        }
-        let w = Four {
-            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)),
-            c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)), d: bytes_of_u32(std.simd.u32x4.load_slice(m, r3 + 8 * i + 4)),
-        }
-        mingle(v, w, k, p, mut out[to..to + 8 * size], kind)
-        to += 8 * size
+    } else if NATIVE {
+        colours(m, r0, r1, r2, rounds, p, k, mut out, kind)
+    } else if kind == SMALL {
+        rgb16(m, r0, r1, r2, rounds, p, k, mix, mut out)
+    } else {
+        rgb32(m, r0, r1, r2, rounds, p, k, mix, mut out, kind)
     }
 }
-/// The range of samples and what to add to them, in every lane, and `REALS`.
 @derive(Copy)
 priv struct Limits { lo: simd<u8, 16>, hi: simd<u8, 16>, lift: simd<i16, 8>, reals: [f32; 9] }
-/// One vector of samples of each component.
 @derive(Copy)
 priv struct Four { a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16> }
-/// Eight pixels of two to four components, from the samples in `v`, and in `w` if they take two vectors.
+
+/// `Decoder` has a copy that the compiler cannot see through, see `PATTERNS`.
+priv const MIX: [[u8; 16]; 9] = [
+    // 8 bits. Bytes 0 to 15 of eight pixels, from red and green in turn and from blue in every second byte.
+    [0, 1, 255, 2, 3, 255, 4, 5, 255, 6, 7, 255, 8, 9, 255, 10],
+    [255, 255, 0, 255, 255, 2, 255, 255, 4, 255, 255, 6, 255, 255, 8, 255],
+    // Bytes 8 to 23.
+    [255, 6, 7, 255, 8, 9, 255, 10, 11, 255, 12, 13, 255, 14, 15, 255],
+    [4, 255, 255, 6, 255, 255, 8, 255, 255, 10, 255, 255, 12, 255, 255, 14],
+    // 16 bits. Each colour in an order in which every sample has the lane that it needs in one of the three results.
+    [0, 1, 6, 7, 12, 13, 2, 3, 8, 9, 14, 15, 4, 5, 10, 11],
+    [10, 11, 0, 1, 6, 7, 12, 13, 2, 3, 8, 9, 14, 15, 4, 5],
+    [4, 5, 10, 11, 0, 1, 6, 7, 12, 13, 2, 3, 8, 9, 14, 15],
+    // Lanes 0, 3 and 6, and lanes 1, 4 and 7.
+    [255, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 0, 0],
+    [0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255],
+]
 @inline(always)
-priv fn mingle(v: Four, w: Four, k: Limits, p: Pixels, mut out: [u8], kind: u64) {
-    let (v, w) = if p.colour { (unmix(v, k.reals, kind), unmix(w, k.reals, kind)) } else { (v, w) }
-    let (a, b, c) = (ready(v.a, w.a, k, kind), ready(v.b, w.b, k, kind), ready(v.c, w.c, k, kind))
-    if out.len() == 24 {
-        // Sixteen bytes, and the last eight again with eight before them. Two samples are joined by a shift, not by a shuffle:
-        // seeing a shuffle of three vectors, the compiler would move the bytes one by one.
-        let ab = bytes_of((i16_of(a) & v8(255)) | (i16_of(b) << v8(8)))
-        std.simd.u8x16.store_slice(shuffle(ab, c, [0, 1, 16, 2, 3, 18, 4, 5, 20, 6, 7, 22, 8, 9, 24, 10]), mut out, 0)
-        std.simd.u8x16.store_slice(shuffle(ab, c, [20, 6, 7, 22, 8, 9, 24, 10, 11, 26, 12, 13, 28, 14, 15, 30]), mut out, 8)
-    } else if out.len() == 48 {
-        triples(a, b, c, mut out)
-    } else {
-        scatter([i16_of(a).to_array(), i16_of(b).to_array(), i16_of(c).to_array(), i16_of(ready(v.d, w.d, k, kind)).to_array()], p.comps * p.bytes, p.bytes, mut out)
+priv fn mixer(mix: [u8; 144], n: u64) -> simd<u8, 16> { std.simd.u8x16.load(mix, n * 16) }
+@inline(always)
+priv fn either(m: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { ((a ^ b) & m) ^ b }
+/// By a shift, because the compiler would join two shuffles into one of three vectors, and move its bytes one by one.
+@inline(always) @overflow(wrap)
+priv fn joined(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { bytes_of((i16_of(a) & v8(255)) | (i16_of(b) << v8(8))) }
+
+@inline(always)
+priv fn finished(v: Four, w: Four, colour: bool, k: Limits, kind: u64) -> Four {
+    let (v, w) = if colour { (unmix(v, k.reals, kind), unmix(w, k.reals, kind)) } else { (v, w) }
+    Four { a: ready(v.a, w.a, k, kind), b: ready(v.b, w.b, k, kind), c: ready(v.c, w.c, k, kind), d: ready(v.d, w.d, k, kind) }
+}
+@inline(always) @overflow(wrap)
+priv fn rgb16(m: [u32], r0: u64, r1: u64, r2: u64, rounds: u64, p: Pixels, k: Limits, mix: [u8; 144], mut out: [u8]) {
+    let rounds = rounds & 0xfffff
+    assert r0 <= m.len() && 4 * rounds <= m.len() - r0
+    assert r1 <= m.len() && 4 * rounds <= m.len() - r1
+    assert r2 <= m.len() && 4 * rounds <= m.len() - r2
+    if p.bytes == 1 {
+        assert 24 * rounds <= out.len()
+        let (first_ab, first_c, last_ab, last_c) = (mixer(mix, 0), mixer(mix, 1), mixer(mix, 2), mixer(mix, 3))
+        for i in 0u64..rounds {
+            let v = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 4 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 4 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 4 * i)), d: v16(0) }
+            let v = finished(v, v, p.colour, k, SMALL)
+            let ab = joined(v.a, v.b)
+            std.simd.u8x16.store_slice(ab.swizzle(first_ab) | v.c.swizzle(first_c), mut out, 24 * i)
+            std.simd.u8x16.store_slice(ab.swizzle(last_ab) | v.c.swizzle(last_c), mut out, 24 * i + 8)
+        }
+        return
+    }
+    assert 48 * rounds <= out.len()
+    let (turn_a, turn_b, turn_c, m0, m1) = (mixer(mix, 4), mixer(mix, 5), mixer(mix, 6), mixer(mix, 7), mixer(mix, 8))
+    for i in 0u64..rounds {
+        let v = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 4 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 4 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 4 * i)), d: v16(0) }
+        let v = finished(v, v, p.colour, k, SMALL)
+        let (a, b, c) = (v.a.swizzle(turn_a), v.b.swizzle(turn_b), v.c.swizzle(turn_c))
+        std.simd.u8x16.store_slice(either(m0, a, either(m1, b, c)), mut out, 48 * i)
+        std.simd.u8x16.store_slice(either(m0, c, either(m1, a, b)), mut out, 48 * i + 16)
+        std.simd.u8x16.store_slice(either(m0, b, either(m1, c, a)), mut out, 48 * i + 32)
     }
 }
-/// The low bytes of eight lanes.
+@inline(always) @overflow(wrap)
+priv fn rgb32(m: [u32], r0: u64, r1: u64, r2: u64, rounds: u64, p: Pixels, k: Limits, mix: [u8; 144], mut out: [u8], kind: u64) {
+    let rounds = rounds & 0xfffff
+    assert r0 <= m.len() && 8 * rounds <= m.len() - r0
+    assert r1 <= m.len() && 8 * rounds <= m.len() - r1
+    assert r2 <= m.len() && 8 * rounds <= m.len() - r2
+    if kind == REAL && p.bytes == 1 {
+        assert 24 * rounds <= out.len()
+        let (first_ab, first_c, last_ab, last_c) = (mixer(mix, 0), mixer(mix, 1), mixer(mix, 2), mixer(mix, 3))
+        for i in 0u64..rounds {
+            let v = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i)), d: v16(0) }
+            let w = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)), d: v16(0) }
+            let v = finished(v, w, p.colour, k, kind)
+            let ab = joined(v.a, v.b)
+            std.simd.u8x16.store_slice(ab.swizzle(first_ab) | v.c.swizzle(first_c), mut out, 24 * i)
+            std.simd.u8x16.store_slice(ab.swizzle(last_ab) | v.c.swizzle(last_c), mut out, 24 * i + 8)
+        }
+        return
+    }
+    assert 48 * rounds <= out.len()
+    let (turn_a, turn_b, turn_c, m0, m1) = (mixer(mix, 4), mixer(mix, 5), mixer(mix, 6), mixer(mix, 7), mixer(mix, 8))
+    for i in 0u64..rounds {
+        let v = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i)), d: v16(0) }
+        let w = Four { a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)), d: v16(0) }
+        let v = finished(v, w, p.colour, k, kind)
+        let (a, b, c) = (v.a.swizzle(turn_a), v.b.swizzle(turn_b), v.c.swizzle(turn_c))
+        std.simd.u8x16.store_slice(either(m0, a, either(m1, b, c)), mut out, 48 * i)
+        std.simd.u8x16.store_slice(either(m0, c, either(m1, a, b)), mut out, 48 * i + 16)
+        std.simd.u8x16.store_slice(either(m0, b, either(m1, c, a)), mut out, 48 * i + 32)
+    }
+}
+/// One loop for all that is rare: two or four components, and samples of 8 bits that need 32 on the way. Slower than the others, but far from
+/// going byte by byte.
+@inline(never) @overflow(wrap)
+priv fn pack_rare(m: [u32], p: Pixels, reals: [f32; 9], mut out: [u8], kind: u64) {
+    let float = kind == REAL
+    let (lo, hi) = if float { (bytes_of_f32(std.simd.f32x4.splat(p.lo.to_f32() + reals[8])), bytes_of_f32(std.simd.f32x4.splat(p.hi.to_f32() + reals[8]))) }
+        else { (splat(p.lo, false), splat(p.hi, false)) }
+    let k = Limits { lo, hi, lift: v8(p.lift), reals }
+    let size = 8 * p.comps * p.bytes
+    let t: [u8; 128] = [0; 128]
+    let (x, to) = (p.from, 0u64)
+    while x < p.end {
+        for c in 0u64..p.comps {
+            let at = (32 * c) & 127
+            if kind == SMALL {
+                let half = p.at[c & 3] + (x >> 1)
+                std.simd.i32x8.store(std.simd.i32x8.widen_i16(i16_of(bytes_of_u32(std.simd.u32x4.load_slice(m, half)))), mut t, at)
+            } else {
+                std.simd.u32x8.store(std.simd.u32x8.load_slice(m, p.at[c & 3] + x), mut t, at)
+            }
+        }
+        if p.colour {
+            for h in 0u64..2 {
+                let at = 16 * h
+                let v = Four { a: std.simd.u8x16.load(t, at), b: std.simd.u8x16.load(t, at + 32), c: std.simd.u8x16.load(t, at + 64), d: v16(0) }
+                let v = if float { unmix(v, reals, REAL) } else { unmix(v, reals, LARGE) }
+                std.simd.u8x16.store(v.a, mut t, at)
+                std.simd.u8x16.store(v.b, mut t, at + 32)
+                std.simd.u8x16.store(v.c, mut t, at + 64)
+            }
+        }
+        for j in 0u64..2 * p.comps {
+            let at = (16 * j) & 127
+            let v = std.simd.u8x16.load(t, at)
+            let v = if float { bytes_of_f32(f32_of(v) + std.simd.f32x4.splat(reals[8])) } else { v }
+            std.simd.u8x16.store(bytes_of(settle(v, k, LARGE)), mut t, at)
+        }
+        for c in 0u64..p.comps {
+            let v = lifted_pair(t, 32 * c, k).to_array()
+            for i in 0u64..8 {
+                let j = to + (i * p.comps + c) * p.bytes
+                out[j] = v[2 * i]
+                if p.bytes == 2 { out[j + 1] = v[2 * i + 1] }
+            }
+        }
+        to += size
+        x += 8
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn lifted_pair(t: [u8; 128], at: u64, k: Limits) -> simd<u8, 16> {
+    bytes_of(i16_of(tops(i16_of(std.simd.u8x16.load(t, at & 127)), i16_of(std.simd.u8x16.load(t, (at + 16) & 127)))) + k.lift)
+}
 @inline(always)
 priv fn tight(v: simd<u8, 16>) -> u64 { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(shuffle(v, v, [0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14]), mut t, 0); std.bytes.load_u64_le(t, 0) }
-/// `pack` for one component of 16-bit samples.
 @inline(always) @overflow(wrap)
 priv fn grey16(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [u8]) {
     let rounds = rounds & 0xfffff
@@ -880,12 +1125,11 @@ priv fn grey16(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [
         std.simd.u8x16.store_slice(ready(v, v, k, SMALL), mut out, 16 * i)
     }
 }
-/// The same for 32-bit integers or floats.
 @inline(always) @overflow(wrap)
 priv fn grey32(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [u8], kind: u64) {
     let rounds = rounds & 0xfffff
     assert at <= m.len() && 8 * rounds <= m.len() - at && 8 * rounds <= out.len()
-    if bytes == 1 {
+    if kind == REAL && bytes == 1 {
         for i in 0u64..rounds {
             let v = ready(bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i)), bytes_of_u32(std.simd.u32x4.load_slice(m, at + 8 * i + 4)), k, kind)
             std.bytes.store_u64_le_slice(mut out, 8 * i, tight(v))
@@ -898,38 +1142,56 @@ priv fn grey32(m: [u32], at: u64, rounds: u64, bytes: u64, k: Limits, mut out: [
         std.simd.u8x16.store_slice(v, mut out, 16 * i)
     }
 }
-/// Eight samples of 16 bits, clamped and moved, from one vector or from two.
 @inline(always) @overflow(wrap)
 priv fn ready(a: simd<u8, 16>, b: simd<u8, 16>, k: Limits, kind: u64) -> simd<u8, 16> {
     let v = settle(a, k, kind)
     bytes_of((if kind == SMALL { v } else { i16_of(tops(v, settle(b, k, kind))) }) + k.lift)
 }
-/// `pack` for three components in native builds. ARM processors interleave three vectors in one instruction. The compiler uses it for
-/// a plain loop over three arrays, so finished samples go through some, 64 of each component at a time.
+/// For native builds. ARM processors interleave three vectors in one instruction. The compiler uses it for a plain loop over three arrays, so
+/// finished samples go through some, 64 of each component at a time.
 @inline(always) @overflow(wrap)
-priv fn colours(m: [u32], at: [u64; 3], rounds: u64, p: Pixels, k: Limits, mut out: [u8], kind: u64) {
+priv fn colours(m: [u32], r0: u64, r1: u64, r2: u64, rounds: u64, p: Pixels, k: Limits, mut out: [u8], kind: u64) {
     let (a, b, c): ([i16; 64], [i16; 64], [i16; 64]) = ([0; 64], [0; 64], [0; 64])
+    let rounds = rounds & 0xfffff
     let each: u64 = if kind == SMALL { 4 } else { 8 }
+    assert r0 <= m.len() && each * rounds <= m.len() - r0
+    assert r1 <= m.len() && each * rounds <= m.len() - r1
+    assert r2 <= m.len() && each * rounds <= m.len() - r2
+    let stride = 24 * p.bytes
+    assert stride * rounds <= out.len()
     let i: u64 = 0
     while i < rounds {
         let some = std.num.min(rounds - i, 8)
-        let (from, end) = (each * i, each * (i + some))
-        strip(m[at[0] + from..at[0] + end], m[at[1] + from..at[1] + end], m[at[2] + from..at[2] + end], some, p.colour, k, mut a, mut b, mut c, kind)
+        let base = each * i
+        strip(m, r0 + base, r1 + base, r2 + base, some, p.colour, k, mut a, mut b, mut c, kind)
         if p.bytes == 1 { mesh8(a, b, c, 8 * some, mut out[24 * i..24 * (i + some)]) } else { mesh16(a, b, c, 8 * some, mut out[48 * i..48 * (i + some)]) }
         i += some
     }
 }
 @inline(always) @overflow(wrap)
-priv fn strip(u: [u32], v: [u32], w: [u32], rounds: u64, colour: bool, k: Limits, mut a: [i16; 64], mut b: [i16; 64], mut c: [i16; 64], kind: u64) {
-    let n = if kind == SMALL { 4 * rounds } else { 8 * rounds }
-    assert rounds <= 8 && n <= u.len() && n <= v.len() && n <= w.len()
+priv fn strip(m: [u32], r0: u64, r1: u64, r2: u64, rounds: u64, colour: bool, k: Limits, mut a: [i16; 64], mut b: [i16; 64], mut c: [i16; 64], kind: u64) {
+    if kind == SMALL {
+        assert rounds <= 8 && r0 <= m.len() && 4 * rounds <= m.len() - r0
+        assert r1 <= m.len() && 4 * rounds <= m.len() - r1 && r2 <= m.len() && 4 * rounds <= m.len() - r2
+        for i in 0u64..rounds {
+            let s = Four {
+                a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 4 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 4 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 4 * i)), d: v16(0),
+            }
+            let s = if colour { unmix(s, k.reals, SMALL) } else { s }
+            std.simd.i16x8.store_slice(i16_of(ready(s.a, s.a, k, SMALL)), mut a, 8 * i)
+            std.simd.i16x8.store_slice(i16_of(ready(s.b, s.b, k, SMALL)), mut b, 8 * i)
+            std.simd.i16x8.store_slice(i16_of(ready(s.c, s.c, k, SMALL)), mut c, 8 * i)
+        }
+        return
+    }
+    assert rounds <= 8 && r0 <= m.len() && 8 * rounds <= m.len() - r0
+    assert r1 <= m.len() && 8 * rounds <= m.len() - r1 && r2 <= m.len() && 8 * rounds <= m.len() - r2
     for i in 0u64..rounds {
-        let (x, y) = if kind == SMALL { (4 * i, 4 * i) } else { (8 * i, 8 * i + 4) }
         let s = Four {
-            a: bytes_of_u32(std.simd.u32x4.load_slice(u, x)), b: bytes_of_u32(std.simd.u32x4.load_slice(v, x)), c: bytes_of_u32(std.simd.u32x4.load_slice(w, x)), d: v16(0),
+            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i)), d: v16(0),
         }
         let t = Four {
-            a: bytes_of_u32(std.simd.u32x4.load_slice(u, y)), b: bytes_of_u32(std.simd.u32x4.load_slice(v, y)), c: bytes_of_u32(std.simd.u32x4.load_slice(w, y)), d: v16(0),
+            a: bytes_of_u32(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), b: bytes_of_u32(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)), c: bytes_of_u32(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)), d: v16(0),
         }
         let (s, t) = if colour { (unmix(s, k.reals, kind), unmix(t, k.reals, kind)) } else { (s, t) }
         std.simd.i16x8.store_slice(i16_of(ready(s.a, t.a, k, kind)), mut a, 8 * i)
@@ -955,33 +1217,7 @@ priv fn mesh16(a: [i16; 64], b: [i16; 64], c: [i16; 64], n: u64, mut out: [u8]) 
         std.bytes.store_u16_le_slice(mut out, 6 * x + 4, c[x].to_u16())
     }
 }
-/// Bytes picked from two vectors, by the places 0 to 15 in each; 16 gives a zero. Unlike with `shuffle`, the compiler never sees
-/// through several of these at once.
-@inline(always)
-priv fn mix(a: simd<u8, 16>, at_a: [u8; 16], b: simd<u8, 16>, at_b: [u8; 16]) -> simd<u8, 16> { pick(a, at_a) | pick(b, at_b) }
-/// Interleaves eight pixels of three samples with two bytes each.
-@inline(never)
-priv fn triples(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, mut out: [u8]) {
-    assert out.len() == 48
-    let low = mix(a, [0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7, 16, 16], b, [16, 16, 0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7])
-    let high = mix(a, [8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15, 16, 16], b, [16, 16, 8, 9, 16, 16, 10, 11, 16, 16, 12, 13, 16, 16, 14, 15])
-    let middle = std.simd.u8x16.alignr(low, high, 8)
-    std.simd.u8x16.store_slice(mix(low, [0, 1, 2, 3, 16, 16, 4, 5, 6, 7, 16, 16, 8, 9, 10, 11], c, [16, 16, 16, 16, 0, 1, 16, 16, 16, 16, 2, 3, 16, 16, 16, 16]), mut out, 0)
-    std.simd.u8x16.store_slice(mix(middle, [16, 16, 4, 5, 6, 7, 16, 16, 8, 9, 10, 11, 16, 16, 12, 13], c, [4, 5, 16, 16, 16, 16, 6, 7, 16, 16, 16, 16, 8, 9, 16, 16]), mut out, 16)
-    std.simd.u8x16.store_slice(mix(high, [6, 7, 16, 16, 8, 9, 10, 11, 16, 16, 12, 13, 14, 15, 16, 16], c, [16, 16, 10, 11, 16, 16, 16, 16, 12, 13, 16, 16, 16, 16, 14, 15]), mut out, 32)
-}
-/// Interleaves eight pixels of a rare format.
-@inline(never) @overflow(wrap)
-priv fn scatter(v: [[i16; 8]; 4], size: u64, bytes: u64, mut out: [u8]) {
-    for i in 0u64..8 {
-        for j in 0u64..size { out[i * size + j] = (v[j / bytes][i] >> (8 * (j % bytes)).to_i16()).to_u8() }
-    }
-}
 
-/// Reads a frame's header and gets ready for its first row. `reduce` says how often to halve width and height, rounded up;
-/// where the frame does not allow as much, as often as it does. `info` receives width, height, components, bits per sample, 1 if samples
-/// are signed, bytes in the decoded frame, words of scratch memory that `decode_rows` needs, how often the frame can be
-/// halved and how often it will be, and how many of its first bytes that takes, or 0 if the header does not tell.
 pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) fails { FrameError } {
     f.state = 0
     if info.len() < 10 { fail .Room }
@@ -990,64 +1226,139 @@ pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) fails {
     lay_out(mut f)
     let bytes: u64 = if f.hd.depth > 8 { 2 } else { 1 }
     let (w, h) = (f.levels[f.top].w, f.levels[f.top].h)
-    let all = [w, h, f.hd.comps, f.hd.depth, f.hd.signed, w * h * f.hd.comps * bytes, f.need, f.hd.levels, f.hd.levels - f.top, f.hd.ends[f.top].to_u64()]
-    for i in 0u64..10 { info[i] = all[i].to_u32() }
+    let all = [
+        w, h, f.hd.comps, f.hd.depth, f.hd.signed, w * h * f.hd.comps * bytes, f.need, f.hd.levels, f.hd.levels - f.top, f.hd.ends[f.top].to_u64(),
+        f.need_narrow, f.part,
+    ]
+    for i in 0u64..std.num.min(info.len(), 12) { info[i] = all[i].to_u32() }
     f.state = 1
 }
 
-/// Finds out how many of the first bytes of a frame each size needs that it can be decoded at: the full one first, then each
-/// one halved once more, down to the last that `frame_info` was asked for. `d` may be just the beginning of the frame: the header of a
-/// resolution's last packet is enough. What `d` does not tell is 0, or a guess from the lengths of the tile-parts. Call
-/// `frame_info` again before decoding.
+@inline(never)
+pub fn set_window(mut f: Decoder, base: u64, total: u64) {
+    f.window = 1
+    f.base = base
+    f.total = total
+}
+
+@inline(never) @overflow(wrap)
 pub fn breakpoints(mut f: Decoder, d: [u8], mut m: [u32], mut ends: [u32]) fails { FrameError } {
     if f.state != 1 { fail .Damaged }
-    if m.len() < f.need || ends.len() <= f.hd.levels { fail .Room }
+    if f.window == 0 { f.total = d.len() }
+    if m.len() < f.need_narrow || ends.len() <= f.hd.levels { fail .Room }
     f.state = 0
-    try { read_packets(mut f, d, mut m)? } catch { FrameError.Short => {}, _ => ? }
+    try {
+        read_packets(mut f, d, mut m)?
+    } catch {
+        FrameError.Short => {}
+        FrameError.NeedData => {
+            let mb = m.len() - 66
+            m[mb] = 0
+            m[mb + 1] = f.req_off.to_u32()
+            f.state = 1
+            fail .NeedData
+        }
+        _ => ?
+    }
     for r in 0u64..f.hd.levels + 1 { ends[f.hd.levels - r] = f.hd.ends[r] }
 }
 
-/// Decodes the next rows of the frame that `frame_info` was last called for: as many whole ones as fit in `out`, or
-/// all that are left. Pixels are interleaved samples of one byte, or two little-endian ones above eight bits.
-/// Between calls for one frame `d` and `m` must keep their contents. After an error the frame is lost, and so are the rows handed
-/// out before. Only the first call may find that `d` is `Short` of what this size needs: it can be repeated with more.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails { FrameError } {
     if f.state == 0 { fail .Damaged }
+    if f.window == 0 { f.total = d.len() }
     let bytes: u64 = if f.hd.depth > 8 { 2 } else { 1 }
     let (w, comps) = (f.levels[f.top].w, f.hd.comps)
     let size = comps * bytes
     let row = w * size
-    if m.len() < f.need || out.len() < row { fail .Room }
+    if m.len() < (if f.narrow != 0 { f.need_narrow } else { f.need }) || out.len() < row { fail .Room }
+    let mb = m.len() - 66
     let state = f.state
     f.state = 0
-    if state == 1 { try { read_packets(mut f, d, mut m)? } catch { FrameError.Short => { f.state = 1; fail .Short }, _ => ? } }
+    if state == 1 {
+        try {
+            read_packets(mut f, d, mut m)?
+        } catch {
+            FrameError.Short => {
+                // The caller may come back with more data, and with other scratch memory.
+                rewind(mut f)
+                f.state = 1
+                fail .Short
+            }
+            FrameError.NeedData => {
+                m[mb] = 0
+                m[mb + 1] = f.req_off.to_u32()
+                f.state = 1
+                fail .NeedData
+            }
+            _ => ?
+        }
+    }
+    if f.need_widen != 0 {
+        if m.len() < f.need {
+            m[mb] = 0
+            f.state = 2
+            fail .NeedRoom
+        }
+        widen_all(mut f, mut m)?
+        f.need_widen = 0
+    }
+    if f.gather_mode != 0 {
+        if f.base != GATHERED { fail .Damaged }
+        let at: u64 = 0
+        for i in 0u64..f.queued {
+            f.list[i * BLOCK_WORDS] = at.to_u32()
+            at += f.list[i * BLOCK_WORDS + 1].to_u64() + f.list[i * BLOCK_WORDS + 2].to_u64()
+        }
+        f.gather_mode = 0
+        flush_ready(mut f, d, mut m)?
+    }
     let half = 1i32 << (f.hd.depth - 1).to_i32()
     let rows = std.num.min(out.len() / row, f.levels[f.top].h - f.next)
+    let edge = w & ~7u64
+    let p = Pixels { at: [0; 4], from: 0, end: w, comps, bytes, colour: f.hd.colour == 1, lo: 0, hi: 0, lift: 0 }
     for i in 0u64..rows {
-        finish(mut f, d, mut m, f.top, f.next)?
-        let p = Pixels {
-            at: [0; 4], from: 0, end: w, comps, bytes, colour: f.hd.colour == 1, lo: 0 - half - f.middle, hi: half - 1 - f.middle,
-            lift: (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16(), reals: f.reals,
+        try {
+            finish(mut f, d, mut m, f.top, f.next)?
+        } catch {
+            FrameError.Gather => {
+                m[mb] = i.to_u32()
+                f.state = 2
+                fail .Gather
+            }
+            FrameError.NeedRoom => {
+                m[mb] = i.to_u32()
+                f.state = 2
+                fail .NeedRoom
+            }
+            _ => ?
         }
-        for c in 0u64..4 { p.at[c] = row_at(ring_of(f, std.num.min(c, comps - 1), f.top), f.next) }
+        // The first row of a frame decides on the middle.
+        if i == 0 {
+            p.lo = 0 - half - f.middle
+            p.hi = half - 1 - f.middle
+            p.lift = (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16()
+        }
+        let first = row_at(f.levels[f.top].ring, f.next)
+        p.at = [first, first + f.rings_each, first + 2 * f.rings_each, first + 3 * f.rings_each]
         let kind = if f.narrow_rings != 0 { SMALL } else if f.hd.reversible == 1 { LARGE } else { REAL }
         f.next += 1
         let at = i * row
-        // Anything written behind a row gets overwritten by the next ones, if there are any.
+        // `pack` writes up to seven pixels too many. The next rows overwrite them, if there are any.
         if at + (w + 7) * size <= rows * row {
-            pack(m, p, mut out[at..rows * row], kind)
+            pack(m, p, f.reals, f.mix, mut out[at..rows * row], kind)
             continue
         }
-        // Otherwise its last pixels are made elsewhere.
-        let edge = w & ~7u64
+        // Only the last row gets here, or the last ones of a very narrow image.
+        let rest = at + edge * size
         p.end = edge
-        pack(m, p, mut out[at..at + row], kind)
-        let t: [u8; 64] = [0; 64]
-        p.from = edge
+        if edge > 0 { pack(m, p, f.reals, f.mix, mut out[at..rest], kind) }
         p.end = w
-        pack(m, p, mut t, kind)
-        for j in 0u64..row - edge * size { out[at + edge * size + j] = t[j] }
+        if edge == w { continue }
+        p.from = edge
+        pack(m, p, f.reals, f.mix, mut f.tail, kind)
+        for j in 0u64..at + row - rest { out[rest + j] = f.tail[j] }
+        p.from = 0
     }
     f.state = 2
 }

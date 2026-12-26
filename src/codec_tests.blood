@@ -1,52 +1,47 @@
-// `blood test` runs these. The full corpus runs through the harnesses in bench/, which compare
-// every decoder; here a sample of it runs inside Blood, along with damaged and random input.
+// A sample of the corpus. The harnesses in bench/ compare all of it, with other decoders too.
 namespace htj2k
 
 priv fn word(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() }
 
-/// Samples set aside per block. No block's output may reach the end of it.
+/// More than any block may write, so that writing too much shows.
 priv const AREA: u64 = 8448
 priv const GROUP: u64 = 9
 priv const UNTOUCHED: u32 = 0xabababab
 
-priv fn empty_lane() -> Lane {
-    Lane {
-        width: 0, height: 0, missing_msbs: 0, passes: 0, len1: 0, len2: 0, stripe_causal: 0, narrow: 0, peak: 0, failed: 0, from: 0, to: 0,
-        stride: 0, down: 0, qw: 0, pos: 0, end: 0, west: 0, run: 0, mag: 0, mag_end: 0, wide: 0,
-        mel: Mel { acc: 0, held: 0, k: 0, at: 0, end: 0, short: 0, queued: 0, taken: 0, ahead: 0 },
-        spare: [0; 7], fwd: [0; 16448], back: [0; 4160], quads: [0; 4224], north: [0; 4224], below16: [0; 2112],
-        below32: [0; 2048], sigma: [0; 2048], runs: [0; 2048],
+priv fn empty_hot() -> HotLane {
+    HotLane { back: [0; 4160], north: [0; 2112], todo: 0, pos: 0, west: 0, run: 0, taken: 0, ahead: 0, qw: 0, end: 0, runs: [0; 512] }
+}
+priv fn empty_cold() -> ColdLane {
+    ColdLane {
+        fwd: [0; 8256], below16: [0; 2112], sigma: [0; 1024],
+        width: 0, height: 0, missing_msbs: 0, passes: 0, len1: 0, len2: 0, from: 0, to: 0, stride: 0, down: 0,
+        mel: Mel { acc: 0, held: 0, k: 0, at: 0, end: 0, short: 0, queued: 0 },
+        ms: Forward { at: 0, end: 0, acc: 0, held: 0 },
+        mag: 0, mag_end: 0, at: 0, pitch: 0, by: 0, less: 0, limit: 0, top: 0, stripe_causal: 0, narrow: 0, failed: 0, wide: 0, nz_rows: 0, spare: [0; 3],
     }
 }
 
-/// The zeroed memory that a C or JavaScript caller provides.
 priv fn workspace() -> Workspace {
     Workspace {
-        codes: [0; 4096], patterns: [0; 160],
-        lanes: [empty_lane(), empty_lane(), empty_lane(), empty_lane()],
+        hot: [empty_hot(), empty_hot(), empty_hot(), empty_hot()],
+        codes: [0; 4096], quads: [0; 2112], patterns: [0; 176], row_nz: [0; 32],
+        cold: [empty_cold(), empty_cold(), empty_cold(), empty_cold()],
     }
 }
 
-/// Fraction bits that are zero in every sample of a block.
 priv fn fraction(missing: u64, passes: u64) -> u64 {
     let used = missing + (if passes > 1 { 1 } else { 0 })
     if used > 29 { 0 } else { 29 - used }
 }
 
-/// A sample in the corpus's format, sign and magnitude, as the integer that the decoder gives.
 @overflow(wrap)
 priv fn whole(v: u32, down: u32) -> u32 {
     let size = (v & 0x7fffffff) >> down
     if (v >> 31) != 0 { 0 - size } else { size }
 }
 
-/// Status of a list's block, without its largest size.
 priv fn status_of(list: [u32], k: u64) -> u32 { list[k * BLOCK_WORDS + 11] & 0xff }
 
-/// Decodes every block of a corpus file in groups of random size, half of them with 16-bit samples, then each one
-/// alone with 32-bit samples, which must give the same result. A block may only ask for more than 16 bits if it is
-/// refined or has a sample of at least 14 bits. Returns (blocks, failed blocks, wrong samples, blocks that asked for
-/// more). `damage` corrupts the coded bytes and the headers; `contradict` claims no missing bit-planes.
 priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, u64, u64, u64) {
     let ws = workspace()
     let out: [u32; 76032] = [0; 76032]
@@ -70,7 +65,9 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
             if used + len > coded.len() { break }
             for i in 0u64..len { coded[used + i] = d[at + 32 + i] }
             let missing = if contradict { 0u64 } else { word(d, at + 8) }
-            let fields = [used, len1, len2, w, h, missing, word(d, at + 12), word(d, at + 24), n * AREA, (w + 7) & ~7u64, fraction(word(d, at + 8), word(d, at + 12))]
+            // Lossless frames drop one bit more than this fraction, lossy ones one less.
+            let down = std.num.max(fraction(word(d, at + 8), word(d, at + 12)) + r.range_u64(0, 3), 1) - 1
+            let fields = [used, len1, len2, w, h, missing, word(d, at + 12), word(d, at + 24), n * AREA, (w + 7) & ~7u64, down]
             for i in 0u64..11 { list[n * BLOCK_WORDS + i] = fields[i].to_u32() }
             if r.range_u64(0, 2) == 0 {
                 list[n * BLOCK_WORDS + 7] |= 2
@@ -78,7 +75,7 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
             }
             if damage {
                 for _ in 0u64..r.range_u64(0, 9) { coded[used + r.range_u64(0, len)] = r.below(256).to_u8() }
-                // Also lie about the header now and then, but never about where the output goes.
+                // Never about where the output goes: that is the caller's part.
                 if r.range_u64(0, 4) == 0 { list[n * BLOCK_WORDS + 5] = r.range_u64(0, 32).to_u32() }
                 if r.range_u64(0, 4) == 0 { list[n * BLOCK_WORDS + 6] = r.range_u64(0, 5).to_u32() }
                 if r.range_u64(0, 8) == 0 { list[n * BLOCK_WORDS + 1] = r.range_u64(0, len + 2).to_u32() }
@@ -120,11 +117,11 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
                     if status == 0 && get(out, k * AREA + y * words, x, small) != v { wrong += 1 }
                     if !damage && !contradict && v.to_u32() != whole(std.bytes.load_u32_le(d, wants[k] + 4 * (y * w + x)), one[10]) { wrong += 1 }
                 }
+            // Only refined blocks, and those with a sample of at least 14 bits, may ask for more than 16.
             }
             if small && status == 0 && most > peak { wrong += 1 }
             if !damage && status == 4 && one[6] < 2 && most < 8192 { wrong += 1 }
         }
-        // The count that came back must agree with the statuses.
         if bad != 0 { wrong += 1 }
         blocks += n
     }
@@ -154,14 +151,79 @@ test "blocks that contradict their header are refused" {
     }
 }
 
-// A trap or an out-of-bounds access fails this test. A damaged block may decode to anything, but
-// to the same thing whatever its neighbours are, and only within its own area.
 test "damaged blocks never trap or disturb others" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/blocks.cb")?
         let (blocks, _, wrong, _) = run_corpus(d.view_of(), seed, true, false)
         assert blocks > 100
         assert wrong == 0
+    }
+}
+
+priv fn unstuff_plainly(s: [u8], backward: bool, seed: u64, seed_bits: u64, high: bool, mut dst: [u8]) -> (u64, u64) {
+    let (acc, held, out) = (seed, seed_bits, 0u64)
+    let before: u64 = if high { 0xff } else { 0 }
+    for i in 0u64..s.len() {
+        let d = s[if backward { s.len() - 1 - i } else { i }].to_u64()
+        let short = if backward { before > 0x8f && (d & 0x7f) == 0x7f } else { before == 0xff }
+        acc |= d << held
+        held += if short { 7 } else { 8 }
+        before = d
+        if held >= 8 {
+            dst[out] = acc.to_u8()
+            acc = acc >> 8
+            held -= 8
+            out += 1
+        }
+    }
+    dst[out] = acc.to_u8()
+    (out, held)
+}
+
+test "stuffed bits are removed as if byte by byte" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let k: [u8; 176] = [0; 176]
+    for i in 0u64..16 { k[160 + i] = 15 - i.to_u8() }
+    let s: [u8; 20480] = [0; 20480]
+    let plain: [u8; 20500] = [0; 20500]
+    let (fwd, back): ([u8; 8256], [u8; 4160]) = ([0; 8256], [0; 4160])
+    for round in 0u64..900 {
+        // Some take several rounds through the buffer, and the last third ends where it does.
+        let size = if round < 200 { round / 2 } else if round < 400 { r.below(4079) } else if round < 600 { r.below(20000) } else { FLAT - 40 + r.below(64) }
+        let often = 2 + r.below(if round < 600 { 60 } else { 6000 })
+        let edge = r.below(24)
+        for i in 0u64..size + edge {
+            let x = r.next()
+            s[i] = if (x >> 8) % often != 0 { x.to_u8() } else if (x & 1) != 0 { 0xff } else { 0x7f }
+            // An encoder keeps to this rule. Every second round does not, as damaged streams may.
+            if round % 2 == 0 && i > 0 && s[i - 1] == 0xff { s[i] = s[i] & 0x7f }
+        }
+        let (whole, held) = unstuff_plainly(s[0..size], false, 0, 0, false, mut plain)
+        let f = Forward { at: 0, end: size, acc: 0, held: 0 }
+        let (done, more) = (0u64, true)
+        while more {
+            let end = unstuff_forward(s[0..size + edge], mut f, mut fwd, 1, 0xff)
+            // Readers mask the places up to this one.
+            assert end < FLAT
+            more = f.at < size
+            // The last byte has its missing bits filled in, and there are more of those behind it.
+            let some = if more { end - 1 } else { end - 2 }
+            for i in 0u64..some { assert fwd[1 + i] == plain[done + i] }
+            done += some
+            if !more {
+                assert done == whole && fwd[1 + some] == (plain[whole] | (0xffu64 << held).to_u8())
+                for i in end..end + 32 { assert fwd[i] == 0xff }
+            }
+        }
+        if size <= 4079 {
+            let (bits, high) = (r.below(8), r.below(2) == 0)
+            let start = r.below(1u64 << bits)
+            let (whole, _) = unstuff_plainly(s[edge..edge + size], true, start, bits, high, mut plain)
+            let end = unstuff_backward(s[0..size + edge], edge + size, size, start, bits, high, k, mut back)
+            assert end == 8 + whole + 1 && end < VFLAT
+            for i in 0u64..whole + 1 { assert back[8 + i] == plain[i] }
+            for i in end..end + 32 { assert back[i] == 0 }
+        }
     }
 }
 
@@ -182,7 +244,6 @@ test "short U-VLC codes come from the table and long ones do not" {
     }
 }
 
-/// A list of one 64x64 block with one field replaced.
 priv fn with(field: u64, value: u32) -> [u32; 12] {
     let one: [u32; 12] = [0, 64, 0, 64, 64, 5, 1, 0, 0, 64, 24, 77]
     one[field] = value
@@ -227,7 +288,6 @@ test "random lists never trap" (seed: u64) {
     }
 }
 
-/// The definition in T.800, one sample at a time, with mirrored edges.
 @overflow(wrap)
 priv fn plain_line(mut a: [i32], base: u64, n: u64, step: u64) {
     if n < 2 { return }
@@ -268,7 +328,6 @@ test "wavelet matches its definition" (seed: u64) {
     }
 }
 
-/// The 9/7 synthesis of one line as the standard defines it, in double precision.
 priv fn plain_line97(mut a: [f64], base: u64, n: u64, step: u64) {
     if n < 2 { return }
     for i in 0u64..n { a[base + i * step] = if (i & 1) == 0 { a[base + i * step] * K97 } else { a[base + i * step] / K97 } }
@@ -284,7 +343,6 @@ priv fn plain_line97(mut a: [f64], base: u64, n: u64, step: u64) {
     }
 }
 
-/// A header for one component with just what the wavelets read.
 priv fn plain_header(w: u64, h: u64, levels: u64) -> Header {
     Header {
         w, h, comps: 1, depth: 16, signed: 0, style: 0, order: 2, colour: 0, levels, xcb: 6, ycb: 6, causal: 0, spill: 0,
@@ -302,7 +360,6 @@ test "lossy wavelet matches its definition" (seed: u64) {
         let want: [f64; 1024] = [0.0; 1024]
         let half: [f64; 1024] = [0.0; 1024]
         let peak = 1.0
-        // Whole images of 24 rows, for the three resolutions, and a level's bands.
         let mem: [u32; 8192] = [0; 8192]
         let at: [u64; 3] = [8, 2008, 4008]
         let (pitch, bands, bs): (u64, u64, u64) = (64, 6008, 40)
@@ -333,7 +390,7 @@ test "lossy wavelet matches its definition" (seed: u64) {
                 for x in 0u64..w { plain_line97(mut want, x, h, w) }
                 let o = Ring { at: at[res], pitch, turn: 24 }
                 steps[0] = 0.0
-                for k in 0u64..(h + 5) >> 1 { step97(mut mem, at[res - 1] + k * pitch, bands + k * bs, 700, o, k, w, h, steps, REALS, small) }
+                for k in 0u64..(h + 5) >> 1 { step97(mut mem, at[res - 1] + k * pitch, bands + k * bs, 700, o, k, w, h, steps, REALS, small, 7, false) }
             }
             for i in 0u64..w * h {
                 half[i] = want[i]
@@ -357,20 +414,15 @@ priv fn try_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) -> u32 {
 priv fn try_breakpoints(mut f: Decoder, d: [u8], mut m: [u32], mut ends: [u32]) -> u32 { try { breakpoints(mut f, d, mut m, mut ends)?; 0u32 } catch { e => code(e) } }
 priv fn try_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) -> u32 { try { decode_rows(mut f, d, mut m, mut out)?; 0u32 } catch { e => code(e) } }
 
-/// Decodes a frame with scratch memory of exactly the promised size: whole, in calls of random size if `how` is 1, or with
-/// samples of 32 bits from the start if it is 2. Returns the status that callers get.
 priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, how: u64) -> u32 {
-    let info: [u32; 10] = [0; 10]
+    let info: [u32; 12] = [0; 12]
     let status = try_info(mut f, d, reduce, mut info)
     if status != 0 { return status }
     let (need, size) = (info[6].to_u64(), info[5].to_u64())
     assert need <= mem.len() && size <= out.len()
     // Whatever was there before must not matter.
     for i in 0u64..need { mem[i] = r.next().to_u32() }
-    if how == 2 {
-        f.narrow = 0
-        f.narrow_rings = 0
-    }
+    if how == 2 && f.narrow != 0 { spread(mut f, f.rings + (if f.narrow_rings != 0 { 0 } else { f.hd.comps * f.rings_each })) }
     let row = size / info[1].to_u64()
     let done: u64 = 0
     while done < size {
@@ -382,6 +434,53 @@ priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out
     0
 }
 
+/// As a host does that never has all of a frame in memory.
+priv fn decode_parts(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, start: u64) -> (u32, [u64; 3]) {
+    let (asked, room): ([u64; 3], u64) = ([0; 3], start)
+    let info: [u32; 12] = [0; 12]
+    let status = try_info(mut f, d, reduce, mut info)
+    if status != 0 { return (status, asked) }
+    let (words, wide, size, total) = (info[10].to_u64(), info[6].to_u64(), info[5].to_u64(), d.len())
+    for i in 0u64..words { mem[i] = r.next().to_u32() }
+    let part: [u8; 16384] = [0; 16384]
+    let (base, len) = (0u64, std.num.min(room, total))
+    for i in 0u64..len { part[i] = d[i] }
+    let row = size / info[1].to_u64()
+    let done: u64 = 0
+    while done < size {
+        set_window(mut f, base, total)
+        let n = std.num.min(row * r.range_u64(1, 40), size - done)
+        let status = try_rows(mut f, part[0..len], mut mem[0..words], mut out[done..done + n])
+        if status == 0 { done += n; continue }
+        if status < 5 { return (status, asked) }
+        asked[status.to_u64() - 5] += 1
+        // One of them cannot come again and again without any progress.
+        assert asked[0] < 20000 && asked[1] < 20000 && asked[2] < 2
+        let asks = words - 66
+        done += mem[asks].to_u64() * row
+        if status == 5 {
+            let from = mem[asks + 1].to_u64()
+            // Only a window shorter than a packet's header has to grow, and no header here takes 512 bytes.
+            if from == base { assert len == room && room < 512; room = 2 * room }
+            base = from
+            len = std.num.min(room, total - from)
+            for i in 0u64..len { part[i] = d[from + i] }
+        } else if status == 6 {
+            base = GATHERED
+            len = 0
+            for i in 0u64..mem[asks + 1].to_u64() {
+                let (from, n) = (mem[asks + 2 + 2 * i].to_u64(), mem[asks + 3 + 2 * i].to_u64())
+                for j in 0u64..n { part[len + j] = d[from + j] }
+                len += n
+            }
+        } else {
+            for i in words..wide { mem[i] = r.next().to_u32() }
+            words = wide
+        }
+    }
+    (0, asked)
+}
+
 /// Where a fixture's parts are. The file has for each frame: its coded length, bytes per sample, 1 if lossy, and at how many
 /// sizes it can be decoded; the length of the pixels at each size, the full one first; then the coded frame and all the pixels,
 /// each padded to four bytes, with four more after pixels.
@@ -390,13 +489,11 @@ priv fn fixture(d: [u8], at: u64) -> Fixture {
     let sizes = word(d, at + 12)
     Fixture { len: word(d, at), wide: word(d, at + 4), loose: word(d, at + 8).to_i32(), sizes, table: at + 16, coded: at + 16 + 4 * sizes }
 }
-/// The place of the pixels at one size, or of the next frame after the last one.
 priv fn pixels_of(d: [u8], x: Fixture, reduce: u64) -> u64 {
     let at = x.coded + ((x.len + 3) & ~3u64)
     for i in 0u64..reduce { at += ((word(d, x.table + 4 * i) + 3) & ~3u64) + 4 }
     at
 }
-/// Samples in `out` that are not what the file has for this size.
 priv fn wrong_pixels(d: [u8], x: Fixture, reduce: u64, out: [u8]) -> u64 {
     let (want, wrong) = (pixels_of(d, x, reduce), 0u64)
     for i in 0u64..word(d, x.table + 4 * reduce) / x.wide {
@@ -408,10 +505,9 @@ priv fn wrong_pixels(d: [u8], x: Fixture, reduce: u64, out: [u8]) -> u64 {
     wrong
 }
 
-/// Decodes each frame of the fixture file, changed as `mode` says: 0 as it is, at every size, 1 damaged, 2 cut short, 3 with a tile-part that
-/// claims to end a few bytes early, 4 with something missing at the end, but ended properly. Row by row and with 32-bit samples it must come out the same as in one go, and fail if that does.
-/// Returns (decodes, how many ended with each status, samples that are wrong).
-priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64) {
+/// `mode`: 0 as it is, at every size, 1 damaged, 2 cut short, 3 with a tile-part that claims to end a few bytes early, 4 with something missing at
+/// the end, but ended properly.
+priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64, [u64; 3]) {
     let f = decoder()
     let mem: [u32; 49152] = [0; 49152]
     let out: [u8; 16384] = [0; 16384]
@@ -420,7 +516,7 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64) {
     let r = std.rand.seeded(seed)
     let at: u64 = 0
     let (tried, wrong) = (0u64, 0u64)
-    let ended: [u64; 5] = [0; 5]
+    let (ended, asked): ([u64; 5], [u64; 3]) = ([0; 5], [0; 3])
     while at < d.len() {
         let x = fixture(d, at)
         for i in 0u64..x.len { coded[i] = d[x.coded + i] }
@@ -454,7 +550,7 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64) {
         let from = if mode == 1 { r.range_u64(0, x.sizes + 1) } else { 0 }
         for reduce in from..(if mode == 0 { x.sizes } else { from + 1 }) {
             // Damage may turn a frame into a much larger one.
-            let info: [u32; 10] = [0; 10]
+            let info: [u32; 12] = [0; 12]
             let status = try_info(mut f, coded[0..used], reduce, mut info)
             let fits = status == 0 && info[6].to_u64() <= mem.len() && info[5].to_u64() <= out.len()
             if fits { status = decode_one(mut f, coded[0..used], reduce, mut mem, mut out, mut r, 0) }
@@ -467,20 +563,30 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64) {
                 assert decode_one(mut f, coded[0..used], reduce, mut mem, mut again, mut r, how) == status
                 if status == 0 { for i in 0u64..info[5].to_u64() { if out[i] != again[i] { wrong += 1 } } }
             }
+            if fits {
+                let most: u64 = if r.below(2) == 0 { 100 } else { 6000 }
+                let room = r.range_u64(8, most)
+                let (same, some) = decode_parts(mut f, coded[0..used], reduce, mut mem, mut again, mut r, room)
+                assert same == status
+                for i in 0u64..3 { asked[i] += some[i] }
+                if status == 0 { for i in 0u64..info[5].to_u64() { if out[i] != again[i] { wrong += 1 } } }
+            }
             if mode == 0 { wrong += wrong_pixels(d, x, reduce, out) }
         }
         at = pixels_of(d, x, x.sizes)
     }
-    (tried, ended, wrong)
+    (tried, ended, wrong, asked)
 }
 
 priv fn decoder() -> Decoder {
     let level = Level {
-        w: 0, h: 0, rows: 0, xcb: 0, ycb: 0, across: 0, down: 0, table: 0, bands: 0, stride: 0, bank: 0, ring: 0, pitch: 0, done: 0, loaded: 0, peak: 0, top: [0; 4],
+        top: [0; 4], w: 0, h: 0, rows: 0, xcb: 0, ycb: 0, across: 0, down: 0, table: 0, bands: 0, stride: 0, bank: 0, done: 0, loaded: 0, ring: Ring { at: 0, pitch: 0, turn: 1 }, peak: 0, skipped: [0; 4],
     }
     Decoder {
-        blocks: workspace(), hd: plain_header(1, 1, 0), levels: [level; 33], top: 0, steps: [0.0; 528], reals: REALS, list: [0; 384], owner: [0; 32], queued: 0, middle: 0,
-        narrow: 0, narrow_rings: 0, over: 0, low: 0, rings: 0, need: 0, blocks_each: 0, rings_each: 0, bands_each: 0, first: 0, next: 0, state: 0,
+        blocks: workspace(), hd: plain_header(1, 1, 0), levels: [level; 33], nz: [0; 396], top: 0, steps: [0.0; 528], reals: REALS, mix: [0; 144], tail: [0; 64], list: [0; 384], owner: [0; 32], queued: 0, middle: 0,
+        narrow: 0, narrow_rings: 0, over: 0, low: 0, rings: 0, need: 0, need_narrow: 0, part: 0, blocks_each: 0, rings_each: 0, bands_each: 0, first: 0, next: 0, state: 0,
+        pkt_at: 0, pkt_end: 0, pkt_outer: 0, pkt_inner: 0, pkt_i: 0, req_off: 0, batch_bytes: 0, cur_r: 0, cur_c: 0, cur_b: 0, cur_x: 0,
+        in_part_hdr: 0, gather_mode: 0, resuming: 0, need_widen: 0, window: 0, base: 0, total: 0,
     }
 }
 
@@ -489,10 +595,12 @@ priv fn decoder() -> Decoder {
 test "small frames decode" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?
-        let (tried, ended, wrong) = run_frames(d.view_of(), seed, 0)
+        let (tried, ended, wrong, asked) = run_frames(d.view_of(), seed, 0)
         assert tried >= 200
         assert ended[0] == tried
         assert wrong == 0
+        // Or this would say little about them.
+        assert asked[0] > 300 && asked[1] > 150 && asked[2] > 20
     }
 }
 
@@ -500,7 +608,7 @@ test "small frames decode" (seed: u64) {
 test "damaged frames never trap" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?
-        let (tried, _, wrong) = run_frames(d.view_of(), seed, 1)
+        let (tried, _, wrong, _) = run_frames(d.view_of(), seed, 1)
         assert tried >= 50
         assert wrong == 0
     }
@@ -509,7 +617,7 @@ test "damaged frames never trap" (seed: u64) {
 test "frames cut short are refused as such" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?
-        let (tried, ended, _) = run_frames(d.view_of(), seed, 2)
+        let (tried, ended, _, _) = run_frames(d.view_of(), seed, 2)
         assert ended[4] == tried
     }
 }
@@ -517,7 +625,7 @@ test "frames cut short are refused as such" (seed: u64) {
 test "tile-parts that end early are refused" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?
-        let (tried, ended, _) = run_frames(d.view_of(), seed, 3)
+        let (tried, ended, _, _) = run_frames(d.view_of(), seed, 3)
         assert ended[1] == tried
     }
 }
@@ -526,7 +634,7 @@ test "tile-parts that end early are refused" (seed: u64) {
 test "frames that lack their last bytes but end properly are damaged" (seed: u64) {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?
-        let (tried, ended, _) = run_frames(d.view_of(), seed, 4)
+        let (tried, ended, _, _) = run_frames(d.view_of(), seed, 4)
         assert ended[1] == tried
     }
 }
@@ -568,7 +676,7 @@ test "the beginning of a frame is enough for a smaller size" (seed: u64) {
         let f = decoder()
         let mem: [u32; 49152] = [0; 49152]
         let out: [u8; 16384] = [0; 16384]
-        let info: [u32; 10] = [0; 10]
+        let info: [u32; 12] = [0; 12]
         let (ends, some, head): ([u32; 33], [u32; 33], [u32; 33]) = ([0; 33], [0; 33], [0; 33])
         let r = std.rand.seeded(seed)
         let (at, guessed, early) = (0u64, 0u64, 0u64)
@@ -588,7 +696,6 @@ test "the beginning of a frame is enough for a smaller size" (seed: u64) {
                 assert reduce == 0 || end < ends[reduce - 1].to_u64()
                 assert head[reduce] == 0 || head[reduce] == ends[reduce]
                 if head[reduce] != 0 { guessed += 1 }
-                // As many bytes will do, and some more; fewer will not, not even one.
                 let more = end + r.range_u64(0, x.len - end + 1)
                 assert decode_one(mut f, coded[0..end], reduce, mut mem, mut out, mut r, 0) == 0
                 assert wrong_pixels(d, x, reduce, out) == 0
@@ -598,7 +705,6 @@ test "the beginning of a frame is enough for a smaller size" (seed: u64) {
                 assert decode_one(mut f, coded[0..end - 1], reduce, mut mem, mut out, mut r, 0) == 4
                 assert try_rows(mut f, coded[0..end], mut mem, mut out) == 0
                 assert wrong_pixels(d, x, reduce, out) == 0
-                // From part of a frame come the same numbers, as far as it goes.
                 assert try_info(mut f, coded[0..more], 0, mut info) == 0
                 assert try_breakpoints(mut f, coded[0..more], mut mem, mut some) == 0
                 for i in 0u64..x.sizes { assert some[i] == ends[i] || (ends[i].to_u64() > more && some[i] == head[i]) }
@@ -620,17 +726,15 @@ test "calls out of order are refused" {
         let x = fixture(d.view_of(), 0)
         let d = d.view_of()[x.coded..x.coded + x.len]
         let f = decoder()
-        let info: [u32; 10] = [0; 10]
+        let info: [u32; 12] = [0; 12]
         let ends: [u32; 33] = [0; 33]
         let mem: [u32; 49152] = [0; 49152]
         let out: [u8; 16384] = [0; 16384]
-        // No frame yet.
         assert try_rows(mut f, d, mut mem, mut out) == 1
         assert try_breakpoints(mut f, d, mut mem, mut ends) == 1
         assert try_info(mut f, d, 0, mut info[0..9]) == 3
         assert try_info(mut f, d, 0, mut info) == 0
-        // Too little scratch memory, then room for less than a row. Both can be put right.
-        let (need, size) = (info[6].to_u64(), info[5].to_u64())
+        let (need, size) = (info[10].to_u64(), info[5].to_u64())
         assert try_rows(mut f, d, mut mem[0..need - 1], mut out) == 3
         assert try_rows(mut f, d, mut mem, mut out[0..size / info[1].to_u64() - 1]) == 3
         assert try_breakpoints(mut f, d, mut mem[0..need - 1], mut ends) == 3

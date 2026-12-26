@@ -2,8 +2,12 @@
 // place of the pixels, every smaller size and how much of a frame it takes, and what is left after errors.
 //   node scripts/check-host.mjs
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openjph } from "../bench/frame.mjs";
 import { createDecoder, FrameError } from "../web/htj2k.mjs";
+import { encode } from "./fuzz-frames.mjs";
 
 // The frames that Blood's tests use, with the pixels they must give at each size. See `Fixture` in src/codec_tests.blood.
 const file = readFileSync("testdata/frames.bin"), wasm = readFileSync("build/dist/htj2k.wasm"), frames = [], padded = (n) => (n + 3) & ~3;
@@ -102,6 +106,33 @@ class Watched extends Uint8Array { subarray(from, to) { this.most = Math.max(thi
       const looked = new Watched(whole); decoder.info(looked, { reduce }); assert.ok(looked.most <= (front ? 262144 : 65536));
     }
   }
+}
+
+// Frames that are never in memory whole. Two consist of blocks of 4x4 samples. One has as many of them in a packet as it may if a window is to
+// hold the packet's header. The other has more, and headers longer than a window.
+{
+  const { instantiate } = WebAssembly, dir = mkdtempSync(join(tmpdir(), "large-")), theirs = await openjph(); let memory;
+  WebAssembly.instantiate = async (...a) => { const made = await instantiate(...a); ({ memory } = (made.instance ?? made).exports); return made; };
+  const small = ["-num_decomps", "1", "-block_size", "{4,4}"], cases = [
+    [1500, 700, 1, 65535, 0, ["-num_decomps", "5"]], [900, 800, 3, 255, 0, ["-num_decomps", "4", "-colour_trans", "true", "-prog_order", "LRCP"]],
+    [900, 1800, 1, 65535, 700, ["-num_decomps", "3"]], [512, 512, 1, 65535, 0, small], [2000, 2000, 1, 255, 0, small],
+  ];
+  for (const [w, h, comps, max, quiet, args] of cases) {
+    const wide = max > 255, pixels = new (wide ? Uint16Array : Uint8Array)(w * h * comps); let seed = w;
+    for (let i = quiet * w; i < pixels.length; i++) { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + i | 0; pixels[i] = (seed >>> 11) & max; }
+    const body = Buffer.from(pixels.slice().buffer); if (wide) body.swap16();
+    const { bytes, why } = await encode({ seed: "large", files: [Buffer.concat([Buffer.from(`P${comps === 3 ? 6 : 5}\n${w} ${h}\n${max}\n`), body])], comps, signed: false, args: ["-reversible", "true", ...args] }, dir); assert.ok(bytes, why);
+    const large = await createDecoder(wasm), empty = memory.buffer.byteLength, ends = large.breakpoints(bytes); assert.ok(bytes.length > 262144 && ends[0] <= bytes.length);
+    assert.deepEqual(raw(large.decode(bytes).pixels), raw(pixels));
+    const held = memory.buffer.byteLength - empty; if (args !== small) assert.ok(held < 0.75 * bytes.length, `${held} of ${bytes.length}`);
+    for (let reduce = 1; reduce < ends.length; reduce++) {
+      const got = large.decode(bytes.subarray(0, ends[reduce]), { reduce }), want = theirs.decode(bytes, pixels.byteLength, reduce).pixels; assert.deepEqual(raw(got.pixels), Buffer.from(want.buffer, want.byteOffset, got.pixels.byteLength));
+      assert.deepEqual(raw(large.decode(bytes, { reduce }).pixels), raw(got.pixels)); fails("incomplete", 4, () => large.decode(bytes.subarray(0, ends[reduce] - 1), { reduce }));
+    }
+    fails("incomplete", 4, () => large.decode(bytes.subarray(0, ends[0] - 1))); assert.deepEqual(raw(large.decode(bytes).pixels), raw(pixels));
+    if (process.env.SIZES) console.log(`${w}x${h}x${comps}: ${bytes.length} bytes, ${held} of memory`);
+  }
+  WebAssembly.instantiate = instantiate; rmSync(dir, { recursive: true });
 }
 
 // Errors say why, and the next frame decodes as if nothing had happened.

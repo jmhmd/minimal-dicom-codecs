@@ -1,45 +1,38 @@
-// The irreversible path: step sizes and the 9/7 wavelet.
-//
-// The 9/7 wavelet scales its low and high bands by K and 1/K in each direction and at each level.
-// Here every such factor, and the scale of the samples, is folded into the step size of each band,
-// so the lifting steps are all that is left. Samples are 32-bit floats in the same words that the
-// reversible path uses for integers. See wavelet.blood for how the loops do without bounds checks.
+// The 9/7 wavelet scales its low and high bands by K and 1/K in each direction and at each level. Every such factor, and the scale of the
+// samples, is folded into the step size of each band, so the lifting steps are all that is left.
 //
 // Native processors multiply and add in one step, with one rounding instead of two. WebAssembly has no such instruction that every
 // browser knows, so the two builds can differ in the last bit of a float, and once in a long while by one in a sample.
 namespace htj2k
 
 priv const K97: f64 = 1.230174104914001
-/// The numbers in the loops of the lossy path. `Decoder` has a copy that the compiler cannot see through, so that they stay in
-/// registers. V8 on arm64 makes a constant again wherever it is used, with three instructions for one of these.
+/// `Decoder` has a copy that the compiler cannot see through, so that they stay in registers. V8 on arm64 makes a constant again wherever it
+/// is used, with three instructions for one of these.
 priv const REALS: [f32; 9] = [
-    // What the four lifting steps multiply the sum of two neighbours by.
+    // The lifting steps.
     -0.443506852043971, -0.882911075530934, 0.052980118572961, 1.586134342059924,
-    // How much of the colour differences goes into red, twice into green, and into blue.
+    // The colour transform.
     1.402, -0.714136286, -0.344136286, 1.772,
-    // 1.5 * 2^23. Adding it to a float leaves the nearest integer in the low 16 bits.
+    // 1.5 * 2^23, see `settle`.
     12582912.0,
 ]
 
-/// Where rows start: this many words after a multiple of 16 bytes. Then all that `row97` writes and the vertical steps change lies at
-/// such multiples, which makes these steps up to 40% faster.
+/// Rows start this many words after a multiple of 16 bytes. Then all that `row97` writes and the vertical steps change lies at such multiples,
+/// which makes these steps up to 40% faster.
 priv const SHIFT: u64 = 3
 
 @inline(always)
 priv fn f32_of(v: simd<u8, 16>) -> simd<f32, 4> { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.f32x4.load(t, 0) }
 @inline(always)
 priv fn bytes_of_f32(v: simd<f32, 4>) -> simd<u8, 16> { let t: [u8; 16] = [0; 16]; std.simd.f32x4.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
-/// `x + a * by`.
 @inline(always)
 priv fn add_mul(x: simd<f32, 4>, a: simd<f32, 4>, by: f32) -> simd<f32, 4> {
     if NATIVE { std.simd.f32x4.fma(a, std.simd.f32x4.splat(by), x) } else { x + a * std.simd.f32x4.splat(by) }
 }
-/// Fraction bits that the block decoder may drop from a lossy band with `planes` bit-planes. It keeps
-/// the middle of the interval that a sample was rounded to, even after both refinement passes.
+/// This keeps the middle of the interval that a sample was rounded to, even after both refinement passes.
 @inline(always) @overflow(wrap)
 priv fn spare_bits(planes: u64) -> u64 { if planes > 29 { 0 } else { 29 - planes } }
 
-/// What one unit of a band's decoded integers is worth in the image of resolution `top`.
 @inline(never) @overflow(wrap)
 priv fn step_size(hd: Header, top: u64, c: u64, r: u64, b: u64) -> f32 {
     let step = hd.steps[c * STEPS + (if r == 0 { 0 } else { 3 * r - 3 + b })].to_u64()
@@ -48,18 +41,18 @@ priv fn step_size(hd: Header, top: u64, c: u64, r: u64, b: u64) -> f32 {
     // HL and LH have twice the nominal range, HH four times.
     let up = hd.depth + spare_bits(planes) + (if b == 0 { 0 } else if b == 3 { 2 } else { 1 })
     let size = ((step & 2047) | 2048).to_f64() * (1u64 << up).to_f64() / (1u64 << (42 - planes + exponent)).to_f64()
-    // The factors of this level, then those of every finer one, which sees this band in its LL.
-    for i in (if r == 0 { 1u64 } else { r })..top + 1 {
-        let n = hd.levels - i
-        let high = if i == r { b } else { 0u64 }
-        // A single row or column is not filtered in that direction.
-        if shrink(hd.w, n) > 1 { size = if (high & 1) != 0 { size / K97 } else { size * K97 } }
-        if shrink(hd.h, n) > 1 { size = if (high & 2) != 0 { size / K97 } else { size * K97 } }
+    // A single row or column is not filtered in that direction. Finer levels see this band in their LL.
+    if r > 0 {
+        if shrink(hd.w, hd.levels - r) > 1 { size = if (b & 1) != 0 { size / K97 } else { size * K97 } }
+        if shrink(hd.h, hd.levels - r) > 1 { size = if (b & 2) != 0 { size / K97 } else { size * K97 } }
+    }
+    for i in r + 1..top + 1 {
+        if shrink(hd.w, hd.levels - i) > 1 { size = size * K97 }
+        if shrink(hd.h, hd.levels - i) > 1 { size = size * K97 }
     }
     size.to_f32()
 }
 
-/// Eight samples as floats, from two vectors of words, or from the first one if they have 16 bits. Integers are multiplied by `by`.
 @inline(always)
 priv fn eight(a: simd<u32, 4>, b: simd<u32, 4>, by: simd<f32, 4>, kind: u64) -> (simd<f32, 4>, simd<f32, 4>) {
     let (a, b) = (bytes_of_u32(a), bytes_of_u32(b))
@@ -72,7 +65,6 @@ priv fn eight(a: simd<u32, 4>, b: simd<u32, 4>, by: simd<f32, 4>, kind: u64) -> 
     (std.simd.i32x4.to_f32(i32_of(a)) * by, std.simd.i32x4.to_f32(i32_of(b)) * by)
 }
 
-/// Turns a row of `w` 32-bit integers into floats, times the step size.
 @inline(never) @overflow(wrap)
 priv fn fetch97(mut m: [u32], from: u64, to: u64, w: u64, step: f32) {
     let rounds = ((w & 0xfffff) + 7) >> 3
@@ -84,31 +76,64 @@ priv fn fetch97(mut m: [u32], from: u64, to: u64, w: u64, step: f32) {
     }
 }
 
-/// What the row steps look back to: the last samples of each kind.
 @derive(Copy)
 priv struct Behind { odd0: simd<f32, 4>, even1: simd<f32, 4>, odd1: simd<f32, 4>, even2: simd<f32, 4> }
 
-/// The lanes of `a` and `b` as one row, moved on by one: the last of `a`, then three of `b`.
 @inline(always)
 priv fn slide(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { f32_of(slid_back(bytes_of_f32(a), bytes_of_f32(b), false)) }
 
-/// Four samples of each band through all four steps. Steps two to four trail the one before by a sample, so the eight results, which
-/// start with an odd one, are those of three samples earlier.
+/// Two vectors of each band at a time: a step of the second only waits for the same step of the first, so they fill each other's gaps.
 @inline(always)
-priv fn turn97(s: Behind, low: simd<f32, 4>, odd0: simd<f32, 4>, reals: [f32; 9]) -> (Behind, simd<u32, 4>, simd<u32, 4>) {
-    let last_odd0 = slide(s.odd0, odd0)
-    let even1 = add_mul(low, last_odd0 + odd0, reals[0])
-    let last_even1 = slide(s.even1, even1)
-    let odd1 = add_mul(last_odd0, last_even1 + even1, reals[1])
-    let last_odd1 = slide(s.odd1, odd1)
-    let even2 = add_mul(last_even1, last_odd1 + odd1, reals[2])
-    let odd2 = add_mul(last_odd1, slide(s.even2, even2) + even2, reals[3])
-    let (a, b) = (bytes_of_f32(odd2), bytes_of_f32(even2))
-    (Behind { odd0, even1, odd1, even2 }, u32_of(weave_low(a, b, false)), u32_of(weave_high(a, b, false)))
+priv fn turn97_pair(
+    s: Behind, l0: simd<f32, 4>, l1: simd<f32, 4>, h0: simd<f32, 4>, h1: simd<f32, 4>, reals: [f32; 9],
+) -> (Behind, simd<u32, 4>, simd<u32, 4>, simd<u32, 4>, simd<u32, 4>) {
+    let last_odd0_0 = slide(s.odd0, h0)
+    let last_odd0_1 = slide(h0, h1)
+    let even1_0 = add_mul(l0, last_odd0_0 + h0, reals[0])
+    let even1_1 = add_mul(l1, last_odd0_1 + h1, reals[0])
+    let last_even1_0 = slide(s.even1, even1_0)
+    let last_even1_1 = slide(even1_0, even1_1)
+    let odd1_0 = add_mul(last_odd0_0, last_even1_0 + even1_0, reals[1])
+    let odd1_1 = add_mul(last_odd0_1, last_even1_1 + even1_1, reals[1])
+    let last_odd1_0 = slide(s.odd1, odd1_0)
+    let last_odd1_1 = slide(odd1_0, odd1_1)
+    let even2_0 = add_mul(last_even1_0, last_odd1_0 + odd1_0, reals[2])
+    let even2_1 = add_mul(last_even1_1, last_odd1_1 + odd1_1, reals[2])
+    let odd2_0 = add_mul(last_odd1_0, slide(s.even2, even2_0) + even2_0, reals[3])
+    let odd2_1 = add_mul(last_odd1_1, slide(even2_0, even2_1) + even2_1, reals[3])
+    let (a0, b0) = (bytes_of_f32(odd2_0), bytes_of_f32(even2_0))
+    let (a1, b1) = (bytes_of_f32(odd2_1), bytes_of_f32(even2_1))
+    (
+        Behind { odd0: h1, even1: even1_1, odd1: odd1_1, even2: even2_1 },
+        u32_of(weave_low(a0, b0, false)), u32_of(weave_high(a0, b0, false)),
+        u32_of(weave_low(a1, b1, false)), u32_of(weave_high(a1, b1, false)),
+    )
 }
 
-/// Mirrors a row of `w` samples, at least two, four samples past its end. Its even ones lie at `low` and its odd ones
-/// at `high`, so each band gets two more.
+@inline(always)
+priv fn turn97_low_pair(
+    s: Behind, l0: simd<f32, 4>, l1: simd<f32, 4>, reals: [f32; 9],
+) -> (Behind, simd<u32, 4>, simd<u32, 4>, simd<u32, 4>, simd<u32, 4>) {
+    let last_even1_0 = slide(s.even1, l0)
+    let last_even1_1 = slide(l0, l1)
+    let c1 = std.simd.f32x4.splat(reals[1])
+    let odd1_0 = (last_even1_0 + l0) * c1
+    let odd1_1 = (last_even1_1 + l1) * c1
+    let last_odd1_0 = slide(s.odd1, odd1_0)
+    let last_odd1_1 = slide(odd1_0, odd1_1)
+    let even2_0 = add_mul(last_even1_0, last_odd1_0 + odd1_0, reals[2])
+    let even2_1 = add_mul(last_even1_1, last_odd1_1 + odd1_1, reals[2])
+    let odd2_0 = add_mul(last_odd1_0, slide(s.even2, even2_0) + even2_0, reals[3])
+    let odd2_1 = add_mul(last_odd1_1, slide(even2_0, even2_1) + even2_1, reals[3])
+    let (a0, b0) = (bytes_of_f32(odd2_0), bytes_of_f32(even2_0))
+    let (a1, b1) = (bytes_of_f32(odd2_1), bytes_of_f32(even2_1))
+    (
+        Behind { odd0: s.odd0, even1: l1, odd1: odd1_1, even2: even2_1 },
+        u32_of(weave_low(a0, b0, false)), u32_of(weave_high(a0, b0, false)),
+        u32_of(weave_low(a1, b1, false)), u32_of(weave_high(a1, b1, false)),
+    )
+}
+
 @inline(never) @overflow(wrap)
 priv fn mirror(mut m: [u32], low: u64, high: u64, w: u64, n_low: bool, n_high: bool) {
     let last = 2 * (w - 1)
@@ -121,27 +146,32 @@ priv fn mirror(mut m: [u32], low: u64, high: u64, w: u64, n_low: bool, n_high: b
     }
 }
 
-/// One row of `w` samples at `out`, from the bands' rows at `low`, which has floats if `real`, and at `high`.
 /// Writes two samples past the end of either band, and three words before `out`.
 @inline(never)
 priv fn row97(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f32, step_high: f32, reals: [f32; 9], real: bool, n: bool) {
-    let kind = if n { SMALL } else { LARGE }
     if w > 1 { mirror(mut m, low, high, w, n && !real, n) }
     let all = m.len()
-    line97(mut m[0..all], low, high, out, w, step_low, step_high, reals, if real { REAL } else { kind }, kind)
+    // Bands with 32-bit samples are rare. Where size counts, one loop does for both kinds of low band.
+    if n {
+        if NATIVE && real { line97(mut m[0..all], low, high, out, w, step_low, step_high, reals, true, SMALL) }
+        else { line97(mut m[0..all], low, high, out, w, step_low, step_high, reals, !NATIVE && real, SMALL) }
+    } else {
+        if NATIVE && real { line97(mut m[0..all], low, high, out, w, step_low, step_high, reals, true, LARGE) }
+        else { line97(mut m[0..all], low, high, out, w, step_low, step_high, reals, !NATIVE && real, LARGE) }
+    }
 }
 @inline(always) @overflow(wrap)
-priv fn line97(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f32, step_high: f32, reals: [f32; 9], kind_low: u64, kind: u64) {
+priv fn line97(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f32, step_high: f32, reals: [f32; 9], real: bool, kind: u64) {
     let (by_low, by_high) = (std.simd.f32x4.splat(step_low), std.simd.f32x4.splat(step_high))
-    // Eight samples of each band take eight words, or four if they have 16 bits. The results are three samples late.
+    // The results are three samples late.
     let rounds = if w == 1 { 1 } else { ((w & 0xfffff) + 18) >> 4 }
     let to = out - 3
-    assert low <= m.len() && 8 * rounds <= m.len() - low && high <= m.len() && 8 * rounds <= m.len() - high
-    assert 4 * rounds <= m.len() - low && 4 * rounds <= m.len() - high
+    assert low <= m.len() && 4 * rounds <= m.len() - low && 8 * rounds <= m.len() - low && high <= m.len() && 4 * rounds <= m.len() - high && 8 * rounds <= m.len() - high
     assert to <= m.len() && 16 * rounds <= m.len() - to
     // Before the start lie the mirror images of the second even sample and the first odd one.
-    let h = eight(std.simd.u32x4.load_slice(m, high), std.simd.u32x4.load_slice(m, high + 4), by_high, kind).0
-    let l = eight(std.simd.u32x4.load_slice(m, low), std.simd.u32x4.load_slice(m, low + 4), by_low, kind_low).0
+    let h = eight(std.simd.u32x4.load_slice(m, high), std.simd.u32x4.load_slice(m, high), by_high, kind).0
+    let first = std.simd.u32x4.load_slice(m, low)
+    let l = if real { eight(first, first, by_low, REAL).0 } else { eight(first, first, by_low, kind).0 }
     if w == 1 {
         std.simd.u32x4.store_slice(u32_of(bytes_of_f32(l)), mut m, to + 3)
         return
@@ -150,20 +180,21 @@ priv fn line97(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f3
     let zero = std.simd.f32x4.splat(0.0)
     let s = Behind { odd0: std.simd.f32x4.splat(h.lane(0)), even1: std.simd.f32x4.splat(e.lane(1)), odd1: zero, even2: zero }
     for i in 0u64..rounds {
-        let (l0, l1) = if kind_low == SMALL {
+        let (l0, l1) = if real {
+            eight(std.simd.u32x4.load_slice(m, low + 8 * i), std.simd.u32x4.load_slice(m, low + 8 * i + 4), by_low, REAL)
+        } else if kind == SMALL {
             let v = std.simd.u32x4.load_slice(m, low + 4 * i)
             eight(v, v, by_low, SMALL)
         } else {
-            eight(std.simd.u32x4.load_slice(m, low + 8 * i), std.simd.u32x4.load_slice(m, low + 8 * i + 4), by_low, kind_low)
+            eight(std.simd.u32x4.load_slice(m, low + 8 * i), std.simd.u32x4.load_slice(m, low + 8 * i + 4), by_low, LARGE)
         }
         let (h0, h1) = if kind == SMALL {
             let v = std.simd.u32x4.load_slice(m, high + 4 * i)
             eight(v, v, by_high, SMALL)
         } else {
-            eight(std.simd.u32x4.load_slice(m, high + 8 * i), std.simd.u32x4.load_slice(m, high + 8 * i + 4), by_high, kind)
+            eight(std.simd.u32x4.load_slice(m, high + 8 * i), std.simd.u32x4.load_slice(m, high + 8 * i + 4), by_high, LARGE)
         }
-        let (s1, a, b) = turn97(s, l0, h0, reals)
-        let (s2, c, d) = turn97(s1, l1, h1, reals)
+        let (s2, a, b, c, d) = turn97_pair(s, l0, l1, h0, h1, reals)
         s = s2
         std.simd.u32x4.store_slice(a, mut m, to + 16 * i)
         std.simd.u32x4.store_slice(b, mut m, to + 16 * i + 4)
@@ -172,7 +203,46 @@ priv fn line97(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f3
     }
 }
 
-/// One lifting step: adds `by` times the sum of the rows at `a` and `b` to the row at `r`.
+@inline(never)
+priv fn row97_low(mut m: [u32], low: u64, high: u64, out: u64, w: u64, step_low: f32, reals: [f32; 9], real: bool) {
+    if w > 1 { mirror(mut m, low, high, w, !real, true) }
+    let all = m.len()
+    line97_low(mut m[0..all], low, out, w, step_low, reals, real)
+}
+@inline(always) @overflow(wrap)
+priv fn line97_low(mut m: [u32], low: u64, out: u64, w: u64, step_low: f32, reals: [f32; 9], real: bool) {
+    let by_low = std.simd.f32x4.splat(step_low)
+    let rounds = if w == 1 { 1 } else { ((w & 0xfffff) + 18) >> 4 }
+    let to = out - 3
+    assert low <= m.len() && 4 * rounds <= m.len() - low && 8 * rounds <= m.len() - low && to <= m.len() && 16 * rounds <= m.len() - to
+    let l = if real {
+        eight(std.simd.u32x4.load_slice(m, low), std.simd.u32x4.load_slice(m, low + 4), by_low, REAL).0
+    } else {
+        let lv = std.simd.u32x4.load_slice(m, low)
+        eight(lv, lv, by_low, SMALL).0
+    }
+    if w == 1 {
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(l)), mut m, to + 3)
+        return
+    }
+    let zero = std.simd.f32x4.splat(0.0)
+    let s = Behind { odd0: zero, even1: std.simd.f32x4.splat(l.lane(1)), odd1: zero, even2: zero }
+    for i in 0u64..rounds {
+        let (l0, l1) = if real {
+            eight(std.simd.u32x4.load_slice(m, low + 8 * i), std.simd.u32x4.load_slice(m, low + 8 * i + 4), by_low, REAL)
+        } else {
+            let v = std.simd.u32x4.load_slice(m, low + 4 * i)
+            eight(v, v, by_low, SMALL)
+        }
+        let (s2, a, b, c, d) = turn97_low_pair(s, l0, l1, reals)
+        s = s2
+        std.simd.u32x4.store_slice(a, mut m, to + 16 * i)
+        std.simd.u32x4.store_slice(b, mut m, to + 16 * i + 4)
+        std.simd.u32x4.store_slice(c, mut m, to + 16 * i + 8)
+        std.simd.u32x4.store_slice(d, mut m, to + 16 * i + 12)
+    }
+}
+
 @inline(never)
 priv fn lift97(mut m: [u32], r: u64, a: u64, b: u64, by: f32, w: u64) {
     let all = m.len()
@@ -189,72 +259,91 @@ priv fn lifts97(mut m: [u32], r: u64, a: u64, b: u64, by: f32, w: u64) {
     }
 }
 
-/// All four vertical steps at once. `r` holds the places of six rows, from the lowest up; the steps change
-/// the second to the fifth of them.
 @inline(never)
-priv fn sweep97(mut m: [u32], r: [u64; 6], w: u64, reals: [f32; 9]) {
+priv fn sweep97(mut m: [u32], r: [u64; 6], w: u64, reals: [f32; 9], both_zero: bool) {
     let all = m.len()
-    sweeps97(mut m[0..all], r[0], r[1], r[2], r[3], r[4], r[5], w, reals)
+    if both_zero {
+        sweeps97(mut m[0..all], r[0], r[1], r[2], r[3], r[4], r[5], w, reals, true)
+    } else {
+        sweeps97(mut m[0..all], r[0], r[1], r[2], r[3], r[4], r[5], w, reals, false)
+    }
 }
 @inline(always) @overflow(wrap)
-priv fn sweeps97(mut m: [u32], r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, w: u64, reals: [f32; 9]) {
+priv fn sweeps97(mut m: [u32], r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, w: u64, reals: [f32; 9], both_zero: bool) {
     let rounds = ((w & 0xfffff) + 7) >> 3
     assert r0 <= m.len() && 8 * rounds <= m.len() - r0 && r1 <= m.len() && 8 * rounds <= m.len() - r1 && r2 <= m.len() && 8 * rounds <= m.len() - r2
     assert r3 <= m.len() && 8 * rounds <= m.len() - r3 && r4 <= m.len() && 8 * rounds <= m.len() - r4 && r5 <= m.len() && 8 * rounds <= m.len() - r5
+    let c1 = std.simd.f32x4.splat(reals[1])
     for i in 0u64..rounds {
-        let a = Six {
-            v0: real(std.simd.u32x4.load_slice(m, r0 + 8 * i)), v1: real(std.simd.u32x4.load_slice(m, r1 + 8 * i)), v2: real(std.simd.u32x4.load_slice(m, r2 + 8 * i)),
-            v3: real(std.simd.u32x4.load_slice(m, r3 + 8 * i)), v4: real(std.simd.u32x4.load_slice(m, r4 + 8 * i)), v5: real(std.simd.u32x4.load_slice(m, r5 + 8 * i)),
+        let s1a = real(std.simd.u32x4.load_slice(m, r1 + 8 * i))
+        let s1b = real(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4))
+        let s3a = real(std.simd.u32x4.load_slice(m, r3 + 8 * i))
+        let s3b = real(std.simd.u32x4.load_slice(m, r3 + 8 * i + 4))
+        let (v2a, v2b) = if both_zero {
+            ((s3a + s1a) * c1, (s3b + s1b) * c1)
+        } else {
+            let s0a = real(std.simd.u32x4.load_slice(m, r0 + 8 * i))
+            let s0b = real(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4))
+            let s2a = real(std.simd.u32x4.load_slice(m, r2 + 8 * i))
+            let s2b = real(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4))
+            let u1a = add_mul(s1a, s2a + s0a, reals[0])
+            let u1b = add_mul(s1b, s2b + s0b, reals[0])
+            std.simd.u32x4.store_slice(u32_of(bytes_of_f32(u1a)), mut m, r1 + 8 * i)
+            std.simd.u32x4.store_slice(u32_of(bytes_of_f32(u1b)), mut m, r1 + 8 * i + 4)
+            (add_mul(s2a, s3a + u1a, reals[1]), add_mul(s2b, s3b + u1b, reals[1]))
         }
-        let b = Six {
-            v0: real(std.simd.u32x4.load_slice(m, r0 + 8 * i + 4)), v1: real(std.simd.u32x4.load_slice(m, r1 + 8 * i + 4)), v2: real(std.simd.u32x4.load_slice(m, r2 + 8 * i + 4)),
-            v3: real(std.simd.u32x4.load_slice(m, r3 + 8 * i + 4)), v4: real(std.simd.u32x4.load_slice(m, r4 + 8 * i + 4)), v5: real(std.simd.u32x4.load_slice(m, r5 + 8 * i + 4)),
-        }
-        let (a, b) = (lifted(a, reals), lifted(b, reals))
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(a.v1)), mut m, r1 + 8 * i)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(b.v1)), mut m, r1 + 8 * i + 4)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(a.v2)), mut m, r2 + 8 * i)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(b.v2)), mut m, r2 + 8 * i + 4)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(a.v3)), mut m, r3 + 8 * i)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(b.v3)), mut m, r3 + 8 * i + 4)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(a.v4)), mut m, r4 + 8 * i)
-        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(b.v4)), mut m, r4 + 8 * i + 4)
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v2a)), mut m, r2 + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v2b)), mut m, r2 + 8 * i + 4)
+        let s4a = real(std.simd.u32x4.load_slice(m, r4 + 8 * i))
+        let s4b = real(std.simd.u32x4.load_slice(m, r4 + 8 * i + 4))
+        let v3a = add_mul(s3a, s4a + v2a, reals[2])
+        let v3b = add_mul(s3b, s4b + v2b, reals[2])
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v3a)), mut m, r3 + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v3b)), mut m, r3 + 8 * i + 4)
+        let s5a = real(std.simd.u32x4.load_slice(m, r5 + 8 * i))
+        let s5b = real(std.simd.u32x4.load_slice(m, r5 + 8 * i + 4))
+        let v4a = add_mul(s4a, s5a + v3a, reals[3])
+        let v4b = add_mul(s4b, s5b + v3b, reals[3])
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v4a)), mut m, r4 + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(bytes_of_f32(v4b)), mut m, r4 + 8 * i + 4)
     }
-}
-@derive(Copy)
-priv struct Six { v0: simd<f32, 4>, v1: simd<f32, 4>, v2: simd<f32, 4>, v3: simd<f32, 4>, v4: simd<f32, 4>, v5: simd<f32, 4> }
-@inline(always)
-priv fn lifted(s: Six, reals: [f32; 9]) -> Six {
-    let v1 = add_mul(s.v1, s.v2 + s.v0, reals[0])
-    let v2 = add_mul(s.v2, s.v3 + v1, reals[1])
-    let v3 = add_mul(s.v3, s.v4 + v2, reals[2])
-    Six { v0: s.v0, v1, v2, v3, v4: add_mul(s.v4, s.v5 + v3, reals[3]), v5: s.v5 }
 }
 @inline(always)
 priv fn real(v: simd<u32, 4>) -> simd<f32, 4> { f32_of(bytes_of_u32(v)) }
 
-/// Like `step53`, but finishes rows `2k - 3` and `2k - 2`, and needs a ring of six rows with three spare words before
-/// each, see `SHIFT`. `low` holds floats, or integers if `steps[0]` is not 0; the other three steps belong to HL, LH and HH.
-/// `n` is about the bands only.
-@overflow(wrap)
-priv fn step97(mut m: [u32], low: u64, high: u64, bank: u64, o: Ring, k: u64, w: u64, h: u64, steps: [f32; 4], reals: [f32; 9], n: bool) {
+/// An odd row of zeros is not even written if `sweep97` can be told about it. `skipped` says whether that was so with the last one, and the
+/// result whether it is with this one.
+@inline(never) @overflow(wrap)
+priv fn step97(mut m: [u32], low: u64, high: u64, bank: u64, o: Ring, k: u64, w: u64, h: u64, steps: [f32; 4], reals: [f32; 9], n: bool, full: u32, skipped: bool) -> bool {
     let y = 2 * k
-    if y < h { row97(mut m, low, high, row_at(o, y), w, steps[0], steps[1], reals, steps[0] == 0.0, n) }
-    if y + 1 < h { row97(mut m, high + bank, high + 2 * bank, row_at(o, y + 1), w, steps[2], steps[3], reals, false, n) }
-    if h == 1 { return }
-    // From here on, a row is everything that `row97` wrote.
-    let (o, w) = (Ring { at: o.at - SHIFT, pitch: o.pitch, turn: o.turn }, w + SHIFT)
-    if y >= 4 && y + 1 < h {
-        sweep97(mut m, [row_at(o, y + 1), row_at(o, y), row_at(o, y - 1), row_at(o, y - 2), row_at(o, y - 3), row_at(o, y - 4)], w, reals)
-        return
+    // A row is everything that `row97` writes, so it starts `SHIFT` words early.
+    let (pair, p, all) = (k % (o.turn >> 1), o.pitch, o.turn * o.pitch)
+    let a = o.at - SHIFT + 2 * pair * p
+    let b = if pair == 0 { a + all } else { a }
+    let c = if pair < 2 { a + all } else { a }
+    let rows = [a + p, a, b - p, b - 2 * p, c - 3 * p, c - 4 * p]
+    let skip = (full & 6) == 0 && y >= 4 && y + 3 < h
+    if y < h {
+        if (full & 1) == 0 && n { row97_low(mut m, low, high, rows[1] + SHIFT, w, steps[0], reals, steps[0] == 0.0) }
+        else { row97(mut m, low, high, rows[1] + SHIFT, w, steps[0], steps[1], reals, steps[0] == 0.0, n) }
     }
-    // Near the edges, step `i` handles row `2k - i`, if there is one, and mirrors its missing neighbours.
+    if y + 1 < h && !skip {
+        if (full & 4) == 0 && n { row97_low(mut m, high + bank, high + 2 * bank, rows[0] + SHIFT, w, steps[2], reals, false) }
+        else { row97(mut m, high + bank, high + 2 * bank, rows[0] + SHIFT, w, steps[2], steps[3], reals, false, n) }
+    }
+    if h == 1 { return false }
+    if y >= 4 && y + 1 < h {
+        // Only one of the two odd rows is zero: that happens where blocks meet, and is not worth a loop of its own.
+        if skip != skipped { zero_words(mut m, rows[if skip { 0u64 } else { 2 }], w + SHIFT) }
+        sweep97(mut m, rows, w + SHIFT, reals, skip && skipped)
+        return skip
+    }
+    // Near the edges step `i` handles row `2k - i`.
     for i in 0u64..4 {
         if y < i { break }
         let r = y - i
         if r >= h { continue }
-        let above = if r == 0 { 1 } else { r - 1 }
-        let below = if r + 1 == h { r - 1 } else { r + 1 }
-        lift97(mut m, row_at(o, r), row_at(o, above), row_at(o, below), reals[i], w)
+        lift97(mut m, rows[i + 1], rows[if r == 0 { i } else { i + 2 }], rows[if r + 1 == h { i + 2 } else { i }], reals[i], w + SHIFT)
     }
+    false
 }

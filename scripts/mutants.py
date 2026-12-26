@@ -1,81 +1,105 @@
 """Checks the tests: plants one bug at a time in a copy of the codec and expects `blood test` to fail.
-  mutants.py DIR [PART PARTS]    works in DIR; PART of PARTS takes every PARTSth bug
+  mutants.py DIR [PARTS PART...]    works in DIR; with PARTS, on every PARTSth bug from each PART on
 Where a bug has a fourth word, it is in code that only runs in WebAssembly, so the copy is built to work that way."""
 import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile
 WASM = ("priv const NATIVE: bool = std.os.target() != .Wasm", "priv const NATIVE: bool = false")
-MUTANTS = [  # file, original text, planted bug
+MUTANTS = [  # file, or file.function, original text, planted bug
     # Block decoder: contexts, exponents, neighbours, blocks side by side.
-    ("decode", "if !empty || l.run < 2 {", "if !empty || l.run < 1 {"),
-    ("decode", "if !empty || l.run < 2 {", "if !empty || l.run < 1 {", "wasm"),
+    ("decode", "if !empty || h.run < 2 {", "if !empty || h.run < 1 {"),
+    ("decode", "if !empty || h.run < 2 {", "if !empty || h.run < 1 {", "wasm"),
     ("decode", "if none != 0 && a + b == 0xc00 {", "if a + b == 0xc00 {"),
     ("decode", "special = special || (v & 12) == 0\n", "\n"),
-    ("decode", "(q << v4(24))", "(q << v4(16))"),
-    ("decode", "let all = l.below32[c] | l.below32[c + 1]", "let all = l.below32[c + 1]"),
-    ("decode", "    std.simd.u8x16.store(v16(0), mut l.below16, 16 + ((qw * 4 + 12) & 4080))\n", ""),
+    ("decode", "(cur_q << v4(24))", "(cur_q << v4(16))"),
+    ("decode", "let pairs = std.simd.u8x16.max(std.simd.u8x16.load(c.below16, col + 15), std.simd.u8x16.load(c.below16, col + 17))", "let pairs = std.simd.u8x16.load(c.below16, col + 17)"),
+    ("decode", "    std.simd.u8x16.store(v16(0), mut c.below16, 16 + (((qw + 3) & ~3u64) * 4))\n", ""),
     ("decode", "0xa000, 0xa00, 2,", "0xa000, 0xa00, 1,"),
-    ("decode", "most > (l.missing_msbs + 2).to_u32() || ", ""),
-    ("decode", "    if most > 15 {\n        l.wide", "    if most > 16 {\n        l.wide"),
-    ("decode", "std.bytes.store_u32_le_slice(mut north, (qw * 4) & 4095, NO_QUAD)", "std.bytes.store_u32_le_slice(mut north, (qw * 4) & 4095, 0)"),
-    ("decode", "        l.wide = 0\n        magsgn", "        magsgn"),
-    ("decode", "ws.lanes[j].west = 0", "ws.lanes[0].west = 0", "wasm"),
-    ("decode", "(c0 | north1) == none", "c0 == none", "wasm"),
+    ("decode", "let most = c.missing_msbs + 2\n", "let most: u64 = 31\n"),
+    ("decode", "        if most > 15 {\n", "        if most > 16 {\n"),
+    ("decode", "std.bytes.store_u32_le_slice(mut north, (qw * 4) & 2047, NO_QUAD)", "std.bytes.store_u32_le_slice(mut north, (qw * 4) & 2047, 0)"),
+    ("decode", "mut out[at..at + 2 * pitch]) }\n            c.wide = 0\n", "mut out[at..at + 2 * pitch]) }\n"),
+    ("decode", "ws.hot[j].west = 0", "ws.hot[0].west = 0", "wasm"),
+    ("decode", "skip(mut h, at, north1 == none)", "skip(mut h, at, true)"),
+    ("decode", "if from == 0 { ws.hot[j].west = 0 }", "ws.hot[j].west = 0", "wasm"),
     ("decode", "while at + 16 <= all {", "while at + 8 <= all {"),
-    ("decode", "    l.below32[(2 * l.qw + 1) & 2047] = 0\n", ""),
-    ("decode", "let down = if l.passes > 1 { 0 } else { l.down }", "let down = l.down"),
+    ("decode", "    c.below16[(16 + 2 * qw) & 2047] = 0\n", ""),
+    ("decode", "(29 - c.missing_msbs, if c.passes > 1 { 0 } else { c.down })", "(29 - c.missing_msbs, c.down)"),
     # Block decoder, 16-bit samples: when they are enough, and the size it promises not to exceed.
-    ("decode", "most.to_u64() + by > 14 + less", "most.to_u64() + by > 15 + less"),
+    ("decode", "14 + less - by", "15 + less - by"),
     ("decode", "less > 1 || ", ""),
-    ("decode", "(((1u32 << most) + 1) << by.to_u32()) >> less.to_u32()", "(((1u32 << most) - 1) << by.to_u32()) >> less.to_u32()"),
-    ("decode", "if l.passes > 1 { fail .Wide }", ""),
-    ("decode", "if narrow { stride } else { stride >> 1 }", "stride >> 1"),
+    ("decode", "(((1u32 << ws.cold[j].top) + 1)", "(((1u32 << ws.cold[j].top) - 1)"),
+    ("decode", "if c.passes > 1 { fail .Wide }", ""),
+    ("decode", "(qw & 1023) << (1 - (c.narrow & 1))", "(qw & 1023)"),
     ("decode", "+ v8(half)) & keep", "+ v8(0)) & keep"),
-    ("decode", "most <= 8 && narrow != 0", "most <= 9 && narrow != 0"),
-    ("decode", "most <= 8 && narrow != 0", "most <= 9 && narrow != 0", "wasm"),
-    ("decode", "(second & 7) * ONES", "(pos & 7) * ONES"),
+    ("decode", "most <= 8)", "most <= 9)"),
+    ("decode", "most <= 8)", "most <= 9)", "wasm"),
+    ("decode.magsgn_narrow_loop", "(second & 7) * ONES", "(pos & 7) * ONES"),
     # Bit readers and tables.
-    ("bits", "if m.at == m.end { d |= 15 }", ""),
-    ("bits", "if high && (d & 0x7f) == 0x7f", "if (d & 0x7f) == 0x7f"),
-    ("bits", "        short = if d == 0xff { 1 } else { 0 }\n        if held", "        short = 0\n        if held"),
-    ("bits", "high = (w >> 56) > 0x8f\n", "\n"),
-    ("bits", "if row == 0 { l.qw + l.qw } else { l.qw }", "l.qw >> 1"),
+    ("bits", "if at == end { d |= 15 }", ""),
+    ("bits.unstuff_backward", "if high > 0x8f && (x & 0x7f) == 0x7f { 7 }", "if (x & 0x7f) == 0x7f { 7 }"),
+    ("bits", " & (std.simd.u8x16.alignr(before, v, 15) > v16(0x8f))", ""),
+    ("bits", "        if top < end && top < src.len() { high = src[top] }\n", ""),
+    ("bits.unstuff_forward", "if before == 0xff { 7 } else { 8 }", "8"),
+    ("bits", "v16(if at == 0 { 0u8 } else { src[at - 1] })", "v16(0)"),
+    ("bits", "        high = std.simd.u8x16.lane(before, 15)\n", ""),
+    ("bits", "(short >> (16 - n).to_u32()).popcount()", "short.popcount()"),
+    ("bits", "let most: u64 = FLAT - 24", "let most: u64 = FLAT"),
+    ("bits.unstuff_forward", "if flags == 0 || std.simd.boolx16.bitmask(short & (before > v16(0x7f))) != 0 { break }", "if flags == 0 { break }"),
+    ("bits.unstuff_backward", "if flags == 0 || std.simd.boolx16.bitmask(short & (before > v16(0x7f))) != 0 { break }", "if flags == 0 { break }"),
+    ("decode", "((qw * most.to_u64() + 1) >> 1) + 48", "((qw * most.to_u64() + 1) >> 2)"),
+    ("decode", "{ mel_ahead(mut h, mut c, coded, qw) }", "{ mel_ahead(mut h, mut c, coded, qw >> 1) }"),
+    ("decode", "mel_ahead(mut h, mut c, coded, h.qw)", "mel_ahead(mut h, mut c, coded, h.qw >> 1)"),
     ("tables", "(((v & 1) + 1) << 5)", "((v & 1) << 5)"),
     ("tables", "if kind == RAISED { 2 }", "if kind == RAISED { 1 }"),
     ("tables", "(u & 63) > 8", "(u & 63) > 9"),
     ("tables", "if at >= 1024 && (rho & (rho - 1)) != 0 { 1 }", "if (rho & (rho - 1)) != 0 { 1 }"),
     # Refinement passes.
-    ("refine", "if l.stripe_causal == 0 {", "if true {"),
+    ("refine", "if c.stripe_causal == 0 {", "if true {"),
     ("refine", "inside(x, y, w, h) & ~cs", "0xffff & ~cs"),
     ("refine", "let grow = (bits & 1) == (out[at] >> 31 ^ 1)", "let grow = (bits & 1) == 1"),
     # Lossless wavelet.
     ("wavelet", "let from = if (w & 1) != 0 { nh - 1 } else { std.num.max(nh, 2) - 2 }", "let from = nh - 1"),
     ("wavelet", "i16_of(e0 & e1) + (i16_of(e0 ^ e1) >> v8(1))", "((i16_of(e0) + i16_of(e1)) >> v8(1))"),
     ("wavelet", "minus(splat(1, n), h0, n)", "minus(splat(0, n), h0, n)"),
-    ("wavelet", "if y + 1 < h { row_at(o, y + 1) } else { above }", "row_at(o, y + 1)"),
-    ("wavelet", "if k == 0 { row53(mut m, high + bank, high + 2 * bank, row_at(o, 3), w, n) }", ""),
-    ("wavelet", "bottom53(mut m, row_at(o, y - 1), row_at(o, y - 2), size, n)", ""),
+    ("wavelet", "if y + 1 < h { row_in(o, y + 1) } else { above }", "row_in(o, y + 1)"),
+    ("wavelet", "for i in 0u64..(if k == 0 { 2 } else { 1 }) {", "for i in 0u64..1 {"),
+    ("wavelet", "if (full & 6) == 0 { zero_words", "if (full & 4) == 0 { zero_words"),
+    ("wavelet", "if (full & 6) == 0 { zero_words", "if (full & 2) == 0 { zero_words"),
+    ("wavelet", "bottom53(mut m, row_in(o, y - 1), row_in(o, y - 2), size, n)", ""),
     # Lossy wavelet.
     ("lossy", "{ 0 } else if b == 3 { 2 } else { 1 })", "{ 0 } else { 1 })"),
-    ("lossy", "let high = if i == r { b } else { 0u64 }", "let high = b"),
-    ("lossy", "let last = 2 * (w - 1)", "let last = 2 * w - 1"),
-    ("lossy", "let below = if r + 1 == h { r - 1 } else { r + 1 }", "let below = if r + 1 == h { r } else { r + 1 }"),
+    ("lossy", "for i in r + 1..top + 1 {", "for i in r + 2..top + 1 {"),
+    ("lossy", "    if r > 0 {\n        if shrink", "    if true {\n        if shrink"),
+    ("lossy", "size = if (b & 2) != 0 { size / K97 }", "size = if (b & 1) != 0 { size / K97 }"),
+    ("frame", "{ (0u64, 0u64) } else { (1u64, 3u64) }", "{ (0u64, 0u64) } else { (1u64, 2u64) }"),
+    ("lossy", "    let last = 2 * (w - 1)\n    for to in w..w + 4 {\n        // In a row", "    let last = 2 * w - 1\n    for to in w..w + 4 {\n        // In a row"),
+    ("lossy", "rows[if r + 1 == h { i + 2 } else { i }]", "rows[i]"),
+    ("lossy", "rows[if r == 0 { i } else { i + 2 }]", "rows[i + 2]"),
     ("lossy", "if y >= 4 && y + 1 < h {", "if y >= 4 {"),
     ("lossy", "std.simd.i32x4.to_f32(std.simd.i32x4.load(t, 16)) * by", "std.simd.i32x4.to_f32(std.simd.i32x4.load(t, 0)) * by"),
-    ("lossy", "((w & 0xfffff) + 18) >> 4", "((w & 0xfffff) + 15) >> 4"),
-    ("lossy", "turn: o.turn }, w + SHIFT)", "turn: o.turn }, w)"),
+    ("lossy", "    let rounds = if w == 1 { 1 } else { ((w & 0xfffff) + 18) >> 4 }\n    let to = out - 3\n    assert low <= m.len() && 4 * rounds <= m.len() - low && 8 * rounds <= m.len() - low && high", "    let rounds = if w == 1 { 1 } else { ((w & 0xfffff) + 15) >> 4 }\n    let to = out - 3\n    assert low <= m.len() && 4 * rounds <= m.len() - low && 8 * rounds <= m.len() - low && high"),
+    ("lossy", "reals[i], w + SHIFT)", "reals[i], w)"),
+    ("lossy", "rows, w + SHIFT, reals", "rows, w, reals"),
     ("lossy", "even1: std.simd.f32x4.splat(e.lane(1))", "even1: std.simd.f32x4.splat(e.lane(0))"),
     # Headers and packets.
-    ("frame", "at = rd.at + (if rd.last == 0xff { 1 } else { 0 })", "at = rd.at"),
+    ("frame", "at = base + rd.at + (if rd.last == 0xff { 1 } else { 0 })", "at = base + rd.at"),
     ("frame", "passes -= 3 * skipped", ""),
     ("frame", "else if f.hd.order == 2 {", "else if f.hd.order != 1 {"),
-    ("frame", "while p.at >= p.end { next_part", "if p.at > p.end { next_part"),
+    ("frame", "while p.at >= p.end || f.in_part_hdr != 0 { next_part", "if p.at > p.end { next_part"),
     ("frame", "    if at > end { fail .Damaged }\n    p.at = at\n", "    p.at = at\n"),
-    ("frame", "        if r.at >= r.end { fail .Damaged }\n", ""),
-    ("frame", "if r.at >= d.len() { fail .Short }", "if r.at >= d.len() { fail .Damaged }"),
-    ("frame", "if p.at > d.len() { fail .Short }", ""),
-    ("frame", "    if be16(d, at) != 0xff90 { fail .Damaged }\n    if at + 12 > d.len() { fail .Short }\n", "    if at + 12 > d.len() { fail .Short }\n    if be16(d, at) != 0xff90 { fail .Damaged }\n"),
-    ("frame", "try { read_packets(mut f, d, mut m)? } catch { FrameError.Short => { f.state = 1; fail .Short }, _ => ? }", "read_packets(mut f, d, mut m)?"),
+    ("frame", "{ (end, .Damaged) }", "{ (end, .Short) }"),
+    ("frame", "{ (total, .Short) }", "{ (total, .Damaged) }"),
+    ("frame.packet", "    f.req_off = at\n", ""),
+    ("frame", "if p.at > f.total { fail .Short }", ""),
+    ("frame", "        if be16(d, at - base) != 0xff90 { fail .Damaged }\n        if at + 12 > total { fail .Short }\n", "        if at + 12 > total { fail .Short }\n        if be16(d, at - base) != 0xff90 { fail .Damaged }\n"),
+    ("frame", "                f.state = 1\n                fail .Short\n            }\n            FrameError.NeedData => {", "                fail .Short\n            }\n            FrameError.NeedData => {"),
     ("frame", "if ((tree[node] >> shift) & 0xff) == 0xff {", "if true {"),
     ("frame", "value = (tree[node] >> shift) & 0xff\n", "\n"),
+    ("frame.tag", "if value == 0xff {", "if false {"),
+    ("frame.tag", "- (y >> 1))", "- (y >> 2))"),
+    ("frame.tag", "+ (x >> 1)]", "+ (x >> 2)]"),
+    ("frame.tree_size", "1u64..tree_depth(w, h) + 1", "2u64..tree_depth(w, h) + 1"),
+    ("frame.bit", "    r.left -= 1\n", ""),
+    ("decode.begin", "coded[c.from..coded.len()]", "coded[0..coded.len()]"),
     ("frame", "hd.spill = if hd.xcb == 2 { 4 } else { 0 }", "hd.spill = 0"),
     # Smaller sizes: which packets they need, how lossy ones are scaled, and where they end.
     ("frame", "std.num.min(reduce, f.hd.levels)", "reduce"),
@@ -83,8 +107,8 @@ MUTANTS = [  # file, original text, planted bug
     ("frame", "if r > f.top && outer + 1 == comps { return }", ""),
     ("frame", "(if by_component { comps } else { f.top + 1 })", "(if by_component { comps } else { count })"),
     ("frame", "step_size(f.hd, f.top, c, r, b)", "step_size(f.hd, levels, c, r, b)"),
-    ("frame", "    for r in 0u64..f.top + 1 {\n        if !is_dry(f, r) { continue }", "    for r in 0u64..f.hd.levels + 1 {\n        if !is_dry(f, r) { continue }"),
-    ("frame", "(if r == f.top && f.hd.colour == 1 {", "(if r == f.hd.levels && f.hd.colour == 1 {"),
+    ("frame", "    for r in r0..f.top + 1 {", "    for r in r0..f.hd.levels + 1 {"),
+    ("frame", "if r == f.top && f.hd.colour == 1 { 10000 }", "if r == f.hd.levels && f.hd.colour == 1 { 10000 }"),
     ("frame", "if i + 1 == each && (!by_component || c + 1 == comps) {", "if i + 1 == each {"),
     ("frame", "if i + 1 == each && (!by_component || c + 1 == comps) {", "if c + 1 == comps {"),
     ("frame", "if b.len() < 2 || hd.order > 2 { return }", "if b.len() < 2 { return }"),
@@ -97,53 +121,84 @@ MUTANTS = [  # file, original text, planted bug
     ("frame", "if v.loaded > 0 && m[e + 2 - v.across * ENTRY] == 0 { continue }", "continue"),
     ("frame", "f.levels[r].done == f.levels[r].loaded && f.levels[r].loaded < f.levels[r].rows", "f.levels[r].loaded < f.levels[r].rows"),
     # Rows of samples: the ring that they wait in and the order of steps.
-    ("frame", "let behind: u64 = if f.hd.reversible == 1 { 1 } else { 3 }", "let behind: u64 = 1"),
-    ("frame", "turn: if r == 0 { 1 } else if f.hd.reversible == 1 { 4 } else { 6 },", "turn: if r == 0 { 1 } else { 4 },"),
+    ("frame", "(if f.hd.reversible == 1 { 1u64 } else { 3 })", "1u64"),
+    ("frame", "let turn: u64 = if f.hd.reversible == 1 { 4 } else { 6 }", "let turn: u64 = 4"),
     ("frame", "let pitch = (w + 21) & ~15u64", "let pitch = (w + 15) & ~15u64"),
     # From 16 bits to 32: when, and what moves.
     ("frame", "if y == 0 && f.narrow != 0 && f.hd.colour == 0 {", "if y == 0 && f.narrow != 0 {"),
-    ("frame", "if f.narrow != 0 && f.levels[0].peak > 32767 { widen_all(mut f, mut m) }", ""),
+    ("frame", "if f.narrow != 0 && f.levels[0].peak > 32767 { widen_all(mut f, mut m)? }", ""),
     ("frame", "if t[1] > 16000 || t[2]", "if t[2]"),
     ("frame", "t[2] + t[3] > 16000 || ", ""),
-    ("frame", "f.levels[r - 1].peak + t[1] + t[2] + t[3] + 8", "f.levels[r - 1].peak + t[1]"),
+    ("frame", "let bands = t[1] + t[2] + t[3] + 8", "let bands = t[1]"),
     ("frame", "{ 10000 } else { 32767 }", "{ 32767 } else { 32767 }"),
-    ("frame", "f.levels[r - 1].peak = std.num.max(f.levels[r - 1].peak, peak_of(m, row_at(ring_of(f, c, r - 1), k), f.levels[r - 1].w))", "f.levels[r - 1].peak = 0"),
-    ("frame", "        widen_all(mut f, mut m)\n        load_blocks(mut f, d, mut m)?\n", "        widen_all(mut f, mut m)\n"),
+    ("frame", "all = measure(f, m, r - 1, k) + bands", "all = bands"),
+    ("frame", "all = measure(f, m, r - 1, k) + bands", "f.levels[r - 1].peak = measure(f, m, r - 1, k); all = f.levels[r - 1].peak + bands"),
+    ("frame", "row_at(f.levels[r].ring, k) + c * f.rings_each, f.levels[r].w)", "row_at(f.levels[r].ring, k + 3) + c * f.rings_each, f.levels[r].w)"),
+    ("frame.refill", "        widen_all(mut f, mut m)?\n        load_blocks(mut f, d, mut m)?\n", "        widen_all(mut f, mut m)?\n"),
     ("frame", "(f.rings, rings + bands)", "(f.rings, rings)"),
-    ("frame", "let x = (count + 7) & ~7u64", "let x = count >> 1 & ~7u64"),
+    ("frame", "let x = (2 * count + 7) & ~7u64", "let x = count & ~7u64"),
+    ("frame", "    f.bands_each = 2 * f.bands_each\n", ""),
     ("frame", "f.levels[r].top[b] = std.num.max(f.levels[r].top[b], status >> 8)", "f.levels[r].top[b] = status >> 8"),
     # Pixels and calls.
-    ("frame", "hi: half - 1 - f.middle", "hi: half - 1"),
+    ("frame", "p.hi = half - 1 - f.middle", "p.hi = half - 1"),
     ("frame", "quarter(plus(p.b, p.c, n), n)", "quarter(plus(plus(p.b, p.c, n), p.c, n), n)"),
     ("lossy", "-0.344136286, 1.772,", "-0.344136286, 1.402,"),
-    ("frame", "16, 16, 16, 16, 8, 9, 16, 16]), mut out, 16)", "16, 16, 16, 16, 6, 7, 16, 16]), mut out, 16)", "wasm"),
-    ("frame", "24, 10, 11, 26, 12, 13, 28, 14, 15, 30]), mut out, 8)", "24, 10, 11, 26, 12, 13, 28, 14, 15, 28]), mut out, 8)", "wasm"),
+    ("frame", "[255, 255, 0, 255, 255, 2, 255,", "[255, 255, 0, 255, 255, 0, 255,", "wasm"),
+    ("frame.rgb16", "v.c.swizzle(turn_c))", "v.c.swizzle(turn_b))", "wasm"),
+    ("frame.rgb32", "v.c.swizzle(turn_c))", "v.c.swizzle(turn_b))", "wasm"),
+    ("frame", "if float { unmix(v, reals, REAL) } else { unmix(v, reals, LARGE) }", "unmix(v, reals, LARGE)"),
     ("frame", "std.bytes.store_u16_le_slice(mut out, 6 * x + 2, b[x].to_u16())", "std.bytes.store_u16_le_slice(mut out, 6 * x + 2, c[x].to_u16())"),
     ("frame", "let some = std.num.min(rounds - i, 8)", "let some = std.num.min(rounds, 8)"),
     ("frame", "let edge = w & ~7u64", "let edge = (w + 7) & ~7u64"),
     ("frame", "if at + (w + 7) * size <= rows * row {", "if i + 1 < rows {"),
     ("frame", "    let state = f.state\n    f.state = 0\n", "    let state = f.state\n"),
+    # Rows of zeros: which are known, and what is left out for them.
+    ("decode", "c.nz_rows |= if row < 32", "c.nz_rows = if row < 32"),
+    ("decode", "c.nz_rows = if c.passes > 1 { 0xffffffffu32 } else { 0u32 }", "c.nz_rows = 0"),
+    ("decode", "most == 0 && h.run >= qw", "most == 0 && h.run + 1 >= qw"),
+    ("decode", "mut out[at..at + 2 * pitch], h.todo != 0)", "mut out[at..at + 2 * pitch], false)"),
+    ("frame", "nz[r * 12 + c * 3 + (b - 1)] |= f", "nz[r * 12 + c * 3 + (b - 1)] = f"),
+    ("frame", "let i = r * 12 + c * 3\n", "let i = r * 12\n"),
+    ("frame", "if r > r0 { for k in", "if r > 0 { for k in"),
+    ("lossy", "&& y + 3 < h", "&& y + 1 < h"),
+    ("lossy", "if skip != skipped {", "if skip && !skipped {"),
+    ("lossy", "if skip != skipped {", "if skipped {"),
+    ("frame", "full, f.levels[r].skipped[c] != 0)", "full, f.levels[r].skipped[0] != 0)"),
+    # Four blocks at a time, in which order.
+    ("decode", "let w = list[next * BLOCK_WORDS + 3]\n                if w <= upper && (w > lower || lower == 0) {\n                    picked[j] = next\n", "let w = list[(count - 1 - next) * BLOCK_WORDS + 3]\n                if w <= upper && (w > lower || lower == 0) {\n                    picked[j] = count - 1 - next\n"),
+    # Parts of a frame.
+    ("frame", "f.cur_b = b; f.cur_x = x + 1\n", "f.cur_b = b; f.cur_x = x + 2\n"),
+    ("frame", "                x0 = 0\n", ""),
+    ("frame", "            b0 = 0\n", ""),
+    ("frame", "        c0 = 0\n", ""),
+    ("frame", "    f.cur_r = f.top + 1\n", ""),
+    ("frame", "    f.pkt_i = 0\n    f.in_part_hdr = 0\n", "    f.in_part_hdr = 0\n"),
 ]
 FIRST = {"wavelet": "wavelet matches", "lossy": "small frames", "frame": "small frames"} | dict.fromkeys(["decode", "bits", "tables", "refine"], "blocks from real")
+def plant(s, function, old, new):
+    a = s.index(f"fn {function}(") if function else 0; b = s.index("\n}", a) if function else len(s)
+    return s[:a] + s[a:b].replace(old, new) + s[b:] if s.count(old, a, b) == 1 else None
 def run(m):
-    name, old, new, *way = m
+    where, old, new, *way = m; name, _, function = where.partition(".")
     with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
         shutil.copytree("src", f"{d}/src"); shutil.copytree("testdata", f"{d}/testdata"); shutil.copy("package.blood", d)
         p = f"{d}/src/{name}.blood"; s = open(p).read()
-        if s.count(old) != 1: return "STALE", m
-        open(p, "w").write(s.replace(old, new))
+        s = plant(s, function, old, new)
+        if s is None: return "STALE", m
+        open(p, "w").write(s)
         if way:
-            p = f"{d}/src/decode.blood"; s = open(p).read()
-            if s.count(WASM[0]) != 1: return "STALE", m
-            open(p, "w").write(s.replace(*WASM))
+            p = f"{d}/src/decode.blood"; s = plant(open(p).read(), "", *WASM)
+            if s is None: return "STALE", m
+            open(p, "w").write(s)
         # The likeliest test alone takes half as long as all of them. Those run if it does not notice.
         for only in (["-k", FIRST[name]], []):
             r = subprocess.run(["blood", "test", "--release", "-x", *only], cwd=d, capture_output=True, text=True, timeout=120)
             if "refused=0" not in r.stdout + r.stderr: return "DID NOT BUILD", m
             if r.returncode: return "caught", m
         return "MISSED", m
-part, parts = (int(a) for a in sys.argv[2:4]) if len(sys.argv) > 2 else (0, 1)
-with cf.ThreadPoolExecutor(int(os.environ.get("THREADS", 6))) as pool: results = list(pool.map(run, MUTANTS[part::parts]))
+parts, *which = (int(a) for a in sys.argv[2:] or (1, 0))
+MUTANTS = [m for part in which for m in MUTANTS[part::parts]]
+with cf.ThreadPoolExecutor(int(os.environ.get("THREADS", 6))) as pool: results = list(pool.map(run, MUTANTS))
 for verdict, (name, old, new, *way) in results:
     if verdict != "caught": print(f"{verdict:14} {name}: {old.strip()[:90]!r} -> {new.strip()[:60]!r}", *way)
 bad = sum(v != "caught" for v, _ in results)

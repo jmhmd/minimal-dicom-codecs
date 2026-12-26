@@ -49,3 +49,18 @@ pgm("small_colour", tint, 8, f"{R} -num_decomps 5 -colour_trans true")
 pgm("small_lossy", small, 16, "-reversible false -qstep 0.0005 -num_decomps 5")
 pgm("small_lossycolour", tint, 8, "-reversible false -qstep 0.004 -num_decomps 3 -colour_trans true")
 pgm("small_lrcpprecincts", tint, 8, f"{R} -num_decomps 2 -colour_trans true -prog_order LRCP -block_size {{8,8}} -precincts {{16,16}}")
+def lifted(hl, low):
+    """The image with just these coefficients in HL, `low` in all of LL, and nothing else."""
+    even = low - ((np.concatenate([hl[:, :1], hl[:, :-1]], 1) + hl + 2) >> 2)
+    rows = np.stack([even, hl + ((even + np.concatenate([even[:, 1:], even[:, -1:]], 1)) >> 1)], -1).reshape(len(hl), -1)
+    return np.stack([rows, (rows + np.concatenate([rows[1:], rows[-1:]])) >> 1], 1).reshape(2 * len(hl), -1) + 32768
+# A single HL block of more than 8 KB, whose data ends just where the decoder's buffer does. Its last sample even lies behind that: an encoder
+# leaves out a last byte of ones, so the sample before it ends in ones, and it has nothing else. Of 1,200 seeds this is the only one that fits.
+r = np.random.default_rng(769)
+hl = r.integers(32769, 51769, (64, 64))
+less = r.integers(0, 4096, r.integers(0, 30)); hl.flat[less] = r.integers(17000, 32000, len(less))
+hl[62:, 62:] = 0; hl[63, 63] = -(2 ** r.integers(0, 3)); hl[r.integers(0, 40), r.integers(0, 64)] = 0; hl[63, 61] = r.integers(49500, 51000)
+pgm("full16", lifted(hl, -4000), 16, f"{R} -num_decomps 1")
+# Each row of quads has samples of exactly one power of two, up to 16384. That is the largest that an exponent stands for, so a limit for 16 bits
+# that is too high by one shows only here.
+pgm("small_powers", lifted(2 ** np.minimum(np.arange(32)[:, None] // 2, 14) * r.integers(-1, 2, (32, 8)), 0), 16, f"{R} -num_decomps 1 -block_size {{8,8}}")

@@ -11,7 +11,11 @@ BLOOD_CC="$T/clang" BLOOD_WASM_LD="$PWD/scripts/wasm-ld.sh" blood build htj2k --
 "$T/wasm-dis" --all-features $W -o build/dist.wat
 python3 -I scripts/plain-traps.py build/dist.wat
 "$T/wasm-as" --all-features -g build/dist.wat -o $W
-"$T/wasm-opt" $W --all-features -Oz --converge --strip-debug --strip-producers --strip-target-features -o $W
+# What only some frames need stays in functions of its own, or the optimiser puts nearly all of the block decoder into one. V8 compiles a function
+# when it is first called and optimises it as a whole, so this makes the first frame 5 to 9% faster, and later ones no slower. Keeping apart what
+# every frame needs would gain up to 15% on the first, but cost 2% ever after.
+KEEP=; for f in refine magsgn_wide magsgn_row32 pack_ step53 step97 step_size; do KEEP="$KEEP --no-inline=*$f*"; done
+"$T/wasm-opt" $W --all-features $KEEP --flatten --rereloop -Oz -Oz --converge --strip-debug --strip-producers --strip-target-features -o $W
 "$T/wasm-dis" --all-features $W -o build/dist.wat
 python3 -I scripts/plain-constants.py build/dist.wat
 "$T/wasm-as" --all-features build/dist.wat -o $W
