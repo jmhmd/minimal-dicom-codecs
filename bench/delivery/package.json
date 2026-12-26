@@ -1,0 +1,12 @@
+{
+  "name": "delivery-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cornerstonejs/core": "5.29.8",
+    "@cornerstonejs/dicom-image-loader": "5.29.8",
+    "@cornerstonejs/tools": "5.29.8",
+    "esbuild": "0.28.2",
+    "ws": "8.23.4"
+  }
+}
