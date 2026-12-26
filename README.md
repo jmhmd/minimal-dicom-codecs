@@ -5,6 +5,8 @@ WebAssembly SIMD, one thread, no imports, no unsafe code. It takes a codestream,
 pixels a few rows at a time, at full size or with width and height halved a number of times. For a smaller size the beginning of a
 frame is enough. There is no encoder.
 
+**Interactive demo:** [`docs/`](docs/index.html) (served via GitHub Pages at [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/), or locally with `python3 -m http.server --directory docs`). Rebuild its static assets after a new build or benchmark run with `node scripts/build-demo.mjs`.
+
 ## Result
 
 [BENCHMARKS.md](BENCHMARKS.md) compares this decoder with OpenJPH, OpenHTJ2K, PrimeJPEG, j2k and nd-image-codecs: speed and memory, in WebAssembly and

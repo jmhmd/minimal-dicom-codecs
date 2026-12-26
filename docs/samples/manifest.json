@@ -1,0 +1,50 @@
+[
+  {
+    "id": "CT1",
+    "file": "samples/CT1.j2c",
+    "label": "CT Scan",
+    "kind": "Lossless 5/3 · 16-bit signed",
+    "note": "Abdominal CT (512×512, signed Hounsfield units)",
+    "bytes": 185182
+  },
+  {
+    "id": "MR1",
+    "file": "samples/MR1.j2c",
+    "label": "MRI Brain",
+    "kind": "Lossless 5/3 · 16-bit signed",
+    "note": "Brain MR (512×512, high dynamic range)",
+    "bytes": 246627
+  },
+  {
+    "id": "RG3",
+    "file": "samples/RG3.j2c",
+    "label": "X-Ray",
+    "kind": "Lossless 5/3 · 16-bit",
+    "note": "Chest radiograph (1760×1760, 868 KB lossless)",
+    "bytes": 889028
+  },
+  {
+    "id": "RG3_lossy",
+    "file": "samples/RG3_lossy.j2c",
+    "label": "X-Ray 9/7",
+    "kind": "Lossy 9/7 · 16-bit",
+    "note": "Same 1760×1760 radiograph in 38.5 KB (22× smaller)",
+    "bytes": 39412
+  },
+  {
+    "id": "US1",
+    "file": "samples/US1.j2c",
+    "label": "Ultrasound",
+    "kind": "Lossless 5/3 · 8-bit RGB",
+    "note": "Color ultrasound with RCT color transform (640×480)",
+    "bytes": 167559
+  },
+  {
+    "id": "VL1",
+    "file": "samples/VL1.j2c",
+    "label": "Endoscopy",
+    "kind": "Lossless 5/3 · 8-bit RGB",
+    "note": "Visible-light clinical color frame (756×486)",
+    "bytes": 317016
+  }
+]
