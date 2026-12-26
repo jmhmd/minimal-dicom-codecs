@@ -4,6 +4,7 @@
 //                                              all of which LIB has to decode. In a flat one every sample can lie halfway between two values
 //   frames verify-some LIB OTHER_LIB FILE...   the same for real ones: LIB may refuse some, but no more than 2% of the samples may be off
 //   frames bench ROUNDS REDUCE LIB... -- FILE...  median and best milliseconds; the decoders take turns, so that drift hits all alike
+//   frames decode LIB FILE REDUCE              writes the pixels after five 32-bit words, width, height, components, depth and sign: for scripts/conformance.mjs
 //   frames memory LIB FILE REDUCE              how much one decode in a fresh process adds to its peak physical footprint: what the decoder
 //                                              takes besides the coded frame and the image, which are there already
 // Those for bench/compare.mjs print one JSON object per line.
@@ -93,6 +94,11 @@ int main(int argc, char** argv) {
     return 0;
   }
   if ((mode == "verify" || mode == "verify-some") && argc > 4) return verify(open_library(argv[2]), open_library(argv[3]), mode == "verify", argc - 4, argv + 4);
+  if (mode == "decode" && argc == 5) {
+    const Library l = open_library(argv[2]); const uint32_t reduce = (uint32_t)atoi(argv[4]); Frame f = load(argv[3], reduce); std::vector<uint8_t> out(f.size + 64);
+    if (l.decode(f.data.data(), f.len, out.data(), (uint32_t)f.size, info, reduce)) return 3;
+    return fwrite(info, 4, 5, stdout) == 5 && fwrite(out.data(), 1, f.size, stdout) == f.size ? 0 : 2;
+  }
   if (mode == "memory" && argc == 5) {
     const Library l = open_library(argv[2]); const uint32_t reduce = (uint32_t)atoi(argv[4]); Frame f = load(argv[3], reduce);
     uint8_t* out = (uint8_t*)malloc(f.size + 64); memset(out, 1, f.size + 64);

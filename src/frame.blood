@@ -226,18 +226,16 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
                 hd.causal = (b[8].to_u64() >> 3) & 1
                 hd.reversible = b[9].to_u64()
                 if hd.order > 4 || hd.levels > 32 || hd.xcb > 10 || hd.ycb > 10 || hd.xcb + hd.ycb > 12 { fail .Damaged }
-                if hd.colour > 1 || hd.reversible > 1 { fail .Damaged }
-                // HT blocks only, and one layer.
-                if (b[8] & ~8u8) != 0x40 || be16(b, 2) != 1 { fail .Unsupported }
+                // HT blocks only, one layer, and none of the transforms of Part 2.
+                if (b[8] & ~8u8) != 0x40 || be16(b, 2) != 1 || hd.colour > 1 || hd.reversible > 1 { fail .Unsupported }
                 hd.spill = if hd.xcb == 2 { 4 } else { 0 }
                 let given = (hd.style & 1) != 0
                 if given && b.len() < 11 + hd.levels { fail .Damaged }
                 for r in 0u64..hd.levels + 1 {
                     let p: u8 = if given { b[10 + r] } else { 0xff }
-                    // Precincts smaller than the smallest block.
-                    let least: u8 = if r == 0 { 2 } else { 3 }
-                    if (p & 15) < least || (p >> 4) < least { fail .Unsupported }
-                    if (p & 15) == least { hd.spill = 4 }
+                    let halves: u8 = if r == 0 { 0 } else { 1 }
+                    if (p & 15) < halves || (p >> 4) < halves { fail .Damaged }
+                    if (p & 15) < halves + 2 { hd.spill = 7 } else if (p & 15) == halves + 2 { hd.spill |= 4 }
                     hd.precincts[r] = p
                 }
                 seen |= 2
@@ -305,7 +303,7 @@ priv fn lay_out(mut f: Decoder) {
         let (sx, sy) = (precinct(f.hd, r, 0), precinct(f.hd, r, 4))
         let (xcb, ycb) = (std.num.min(f.hd.xcb, sx), std.num.min(f.hd.ycb, sy))
         let (across, down) = (shrink(lw, xcb), shrink(lh, ycb))
-        // Room for two mirrored samples after each row, and for the four that a block four wide spills.
+        // Room for two mirrored samples after each row, and for what a block less than eight wide spills.
         let stride = (lw + f.hd.spill + 9) & ~7u64
         let bank = stride * ((std.num.min(1u64 << ycb, lh) + 1) & ~1u64)
         // Two mirrored samples here too, and `SHIFT` words that `row97` writes before the next row.
@@ -338,7 +336,8 @@ priv fn lay_out(mut f: Decoder) {
     let tail = f.levels[f.top].ring.pitch + 98
     let end = f.rings + comps * (rings + bands) + tail
     f.need = std.num.max(end, f.low + tree + 66)
-    f.narrow = if f.top == 0 { 0 } else { 1 }
+    // Samples of 16 bits have to start at an even place, and blocks one wide do not.
+    f.narrow = if f.top == 0 || f.hd.spill == 7 { 0 } else { 1 }
     f.narrow_rings = f.narrow * f.hd.reversible
     // So far these count samples, and the first band and ring start at 0.
     f.rings_each = rings >> f.narrow_rings

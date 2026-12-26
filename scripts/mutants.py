@@ -101,6 +101,10 @@ MUTANTS = [  # file, or file.function, original text, planted bug
     ("frame.bit", "    r.left -= 1\n", ""),
     ("decode.begin", "coded[c.from..coded.len()]", "coded[0..coded.len()]"),
     ("frame", "hd.spill = if hd.xcb == 2 { 4 } else { 0 }", "hd.spill = 0"),
+    ("frame", "if (p & 15) < halves + 2 { hd.spill = 7 }", "if (p & 15) < halves + 2 { hd.spill = 4 }"),
+    ("frame", "{ hd.spill |= 4 }", "{ }"),
+    ("frame", "if (p & 15) < halves || (p >> 4) < halves { fail .Damaged }", ""),
+    ("frame", " || hd.colour > 1 || hd.reversible > 1 { fail .Unsupported }", " { fail .Unsupported }"),
     # Smaller sizes: which packets they need, how lossy ones are scaled, and where they end.
     ("frame", "std.num.min(reduce, f.hd.levels)", "reduce"),
     ("frame", "if r > f.top && outer + 1 == comps { return }", "if r > f.top { return }"),

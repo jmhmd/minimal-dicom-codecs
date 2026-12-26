@@ -720,6 +720,41 @@ test "the beginning of a frame is enough for a smaller size" (seed: u64) {
     }
 }
 
+test "headers that ask for too much are told from impossible ones" {
+    provide { std.sys.Host } {
+        let d = std.sys.Fs.read("testdata/frames.bin")?
+        let d = d.view_of()
+        let x = fixture(d, 0)
+        let cod: u64 = 2
+        while be16(d, x.coded + cod) != 0xff52 { cod += 2 + be16(d, x.coded + cod + 2) }
+        let levels = d[x.coded + cod + 9].to_u64()
+        // The same frame, but with a size given for the precincts of each resolution.
+        let coded: [u8; 16384] = [0; 16384]
+        let len = x.len + levels + 1
+        for i in 0u64..len { coded[i] = if i < cod + 14 { d[x.coded + i] } else if i < cod + 15 + levels { 0xff } else { d[x.coded + i - levels - 1] } }
+        coded[cod + 3] = (12 + levels + 1).to_u8()
+        coded[cod + 4] |= 1
+        // Which byte is changed to what, and the answer: 0 for a header that will do, 1 for an impossible one, 2 for one that asks for too much.
+        let cases: [(u64, u8, u32); 25] = [
+            (cod + 5, 4, 0), (cod + 5, 5, 1), (cod + 7, 2, 2), (cod + 8, 2, 2), (cod + 8, 4, 2), (cod + 9, 33, 1), (cod + 10, 9, 1), (cod + 11, 9, 1),
+            (cod + 12, 0x48, 0), (cod + 12, 0, 2), (cod + 12, 0xc0, 2), (cod + 13, 2, 2),
+            (cod + 14, 0, 0), (cod + 14, 0x10, 0), (cod + 14, 0x01, 0), (cod + 15, 0x11, 0), (cod + 15, 0x10, 1), (cod + 15, 0x01, 1),
+            // The image's origin, the tiles' size, the number of components, their depth and subsampling.
+            (19, 1, 2), (23, 1, 2), (27, 1, 2), (41, 5, 2), (42, 16, 2), (43, 2, 2), (44, 2, 2),
+        ]
+        let f = decoder()
+        let info: [u32; 12] = [0; 12]
+        assert try_info(mut f, coded[0..len], 0, mut info) == 0
+        for i in 0u64..25 {
+            let (at, v, want) = cases[i]
+            let was = coded[at]
+            coded[at] = v
+            assert try_info(mut f, coded[0..len], 0, mut info) == want
+            coded[at] = was
+        }
+    }
+}
+
 test "calls out of order are refused" {
     provide { std.sys.Host } {
         let d = std.sys.Fs.read("testdata/frames.bin")?

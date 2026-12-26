@@ -12,6 +12,7 @@
 #   frames     whole frames, with the module that ships, against OpenJPH and the originals
 #   safari     the same in Safari's engine, on macOS
 #   native-frames    the same with the native library, against OpenJPH
+#   suites     public test suites of the JPEG committee and of other decoders, each by its own rules, with the module and the native library
 #   host       web/htj2k.mjs, the part that applications call
 #   fuzz       random images, options and formats, coded by OpenJPH, for the module and the native library; the second half never seen before
 cd "$(dirname "$0")/.."
@@ -26,10 +27,10 @@ THREADS=4 job mutants python3 -I scripts/mutants.py "$D" 3 0 1 &
 { job tests-whole tests --tag whole; THREADS=3 job more-mutants python3 -I scripts/mutants.py "$D" 3 2; } &
 { job seeds tests --release --seeds 100:250; job fuzz node scripts/fuzz-frames.mjs 1000 1; } &
 { job more-seeds tests --release --seeds $N:250; job more-fuzz node scripts/fuzz-frames.mjs 1000 $N; } &
-{ job native scripts/verify.sh native; job wasm scripts/verify.sh wasm; job wavelet native_wavelet; job frames scripts/verify-frames.sh; job safari scripts/verify-frames.sh safari; job native-frames scripts/verify-frames.sh native; job host node scripts/check-host.mjs; } &
+{ job native scripts/verify.sh native; job wasm scripts/verify.sh wasm; job wavelet native_wavelet; job frames scripts/verify-frames.sh; job safari scripts/verify-frames.sh safari; job native-frames scripts/verify-frames.sh native; job suites node scripts/conformance.mjs; job host node scripts/check-host.mjs; } &
 wait
 fail=0; [ -z "$TIMES" ] || for f in "$D"/*.time; do echo "$(cat $f) $(basename $f .time)"; done | sort -n | awk '!t { t = $1 } { printf "%3d - %3d s  %s\n", $1 - t, $2 - t, $3 }'
-for n in safety check proofs tests tests-whole tests-damaged seeds more-seeds mutants more-mutants native wasm wavelet frames safari native-frames host fuzz more-fuzz; do
+for n in safety check proofs tests tests-whole tests-damaged seeds more-seeds mutants more-mutants native wasm wavelet frames safari native-frames suites host fuzz more-fuzz; do
   if [ -e "$D/$n.ok" ]; then echo "ok    $n: $(tail -1 "$D/$n" | cut -c1-200)"; else fail=1; echo "FAIL  $n"; tail -15 "$D/$n"; fi
 done
 [ $fail = 0 ] || echo "The new random input started at seed $N."

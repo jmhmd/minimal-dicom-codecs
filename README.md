@@ -142,7 +142,7 @@ numbers for Kakadu in a browser were found.
 
 | Whole-frame module | bytes | gzip -9 | brotli |
 |---|--:|--:|--:|
-| this, `build/dist/htj2k.wasm` | 52,307 | 25,629 | 22,966 |
+| this, `build/dist/htj2k.wasm` | 52,334 | 25,648 | 22,961 |
 | OpenJPH SIMD, compiled here for speed, with a one-function wrapper (`bench/ref/ojph_frame.cpp`) | 205,937 | 67,358 | 55,530 |
 | OpenJPH SIMD, the module in its repository | 121,249 | 41,734 | 35,155 |
 
@@ -229,14 +229,40 @@ Natively the same functions are in `build/libhtj2k_blood.a`, declared in `build/
 
 ## What it accepts
 
-One tile with its origin at 0,0; up to 4 components of up to 16 bits, not subsampled; one quality layer; HT blocks only; any number
-of tile-parts; the 5/3 and 9/7 wavelets; the RCT and ICT colour transforms; LRCP, RLCP and RPCL, and PCRL and CPRL with one precinct
-per resolution; up to 2^27 samples. Anything else is refused as unsupported: several tiles or layers, subsampling, per-component
-coding styles, regions of interest, non-linear transforms, packed packet headers.
+One tile with its origin at 0,0; up to 4 components of the same depth, up to 16 bits, not subsampled; one quality layer; HT blocks only; any number
+of tile-parts; precincts of any size; the 5/3 and 9/7 wavelets; the RCT and ICT colour transforms; LRCP, RLCP and RPCL, and PCRL and CPRL with one
+precinct per resolution; up to 65,535 samples wide and high, and 2^27 in all. Anything else is refused as unsupported: several tiles or layers,
+subsampling, per-component coding styles, regions of interest, changes of the order, packed packet headers, HT blocks mixed with older ones, and
+the transforms of Part 2.
 
 Lossless output is exact. Lossy output may differ from OpenJPH's by 1, because the two round differently in 32-bit floats.
 In the checked files at most 3.9% of the samples differ, and over 2,000 random frames the squared error against the originals came out
 within 0.03% of OpenJPH's. The native build can differ from the module by 1 as well, since it multiplies and adds with a single rounding.
+
+## Public test suites
+
+`scripts/conformance.mjs` runs the 157 HTJ2K streams of seven public suites through the module and the native library. Both decode 91 of them, and
+all of those come out as their suite demands. The other 66 have something that is ruled out above, and are refused as unsupported.
+
+| | streams | decoded | judged by |
+|---|--:|--:|---|
+| [JPEG committee](https://gitlab.com/wg1/htj2k-codestreams): HTJ2K sets of ISO/IEC 15444-4 | 41 | 6 | reference images, with the largest and the mean error that the standard allows for each |
+| JPEG committee: JPH files | 20 | 16 | exactly what OpenJPEG makes of the JP2 originals, or for shortened ones the errors that the committee published |
+| [OpenJPH](https://github.com/aous72/jp2k_test_codestreams) | 70 | 44 | the original images: exactly, or if lossy with the errors of OpenJPH, give or take 1% |
+| [Cornerstone](https://github.com/cornerstonejs/codecs) | 17 | 17 | its checksums and the original images |
+| [Cornerstone3D](https://github.com/cornerstonejs/cornerstone3D): DICOM files | 2 | 2 | the same files, uncompressed |
+| [OpenJPEG](https://github.com/uclouvain/openjpeg-data) | 4 | 4 | the original images, or if lossy the errors of OpenJPEG |
+| [Grok](https://github.com/GrokImageCompression/grok-test-data) | 3 | 2 | the same |
+
+This is not a compliance class of the standard: those want all of the committee's streams for a profile, and most have several layers or tiles, or subsampled
+components. The code blocks inside can be checked all the same. `scripts/suite-blocks.sh` takes the 41 streams apart with OpenHTJ2K, which reads all of
+them, and each of the 51,234 HT blocks comes out exactly as from OpenJPH's scalar decoder, natively and in WebAssembly.
+
+The runner tests the limits, too: in 52 of the 91 images they notice a single sample that is off by one, and in the rest one wrong bit in every sample.
+
+One of Cornerstone's streams, US1-color-nct, shows a mistake in its `openjphjs` (2.4.12): for colour without a colour transform, the encoder hands over the rows
+of the interleaved image where OpenJPH expects those of single components. Its decoder does the same, so within Cornerstone nobody notices. Any other decoder,
+this one included, shows such a frame scrambled, and Cornerstone scrambles the correct ones. Frames with the transform are fine.
 
 ## What the design does
 
@@ -312,11 +338,11 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 
 `scripts/test.sh` runs them all, in about a minute. `TIMES=1` shows how long each takes.
 
-- Whole frames, with the module that ships, in V8 and in Safari's engine: 162 match OpenJPH, 34 of them also compared with the image they were
-  made from. The module refuses 303 files as unsupported, most of them conformance files. It agrees with OpenJPH that 14 are damaged, and
+- Whole frames, with the module that ships, in V8 and in Safari's engine: 167 match OpenJPH, 36 of them also compared with the image they were
+  made from. The module refuses 299 files as unsupported, most of them conformance files. It agrees with OpenJPH that 15 are damaged, and
   refuses one more that OpenJPH accepts (a comment marker with an impossible length). One that OpenJPH fails on is decoded, but
   nothing confirms its pixels.
-- Each of these frames is also decoded at every smaller size, 621 in all, from the whole frame and from just the bytes that `breakpoints` names, and
+- Each of these frames is also decoded at every smaller size, 634 in all, from the whole frame and from just the bytes that `breakpoints` names, and
   compared with OpenJPH. One byte less must be refused as incomplete. At one more size, the 32nd halving, OpenJPH fails.
 - Every frame is decoded three times: with both functions of the host, and in a single call with memory of exactly the promised size, full of rubbish.
   Nothing may be written behind it, and the stack must stay below half of its 32 KB (4.8 KB is the most seen).
@@ -324,10 +350,11 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 - `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, has OpenJPH code them, and compares, natively too. Half of each run is new. Lossless
   frames must give back the original; lossy ones may differ from OpenJPH's by 1, with the same squared error overall. Smaller sizes of lossless frames
   must equal what the forward transform leaves of the original, which the script works out by itself.
+- The [public test suites](#public-test-suites), if `scripts/fetch-suites.sh` has got them.
 - Code blocks: every one must match OpenJPH's scalar decoder, natively and in wasm.
 - Blood's own tests: blocks in random groups, damaged and cut-off frames and blocks, impossible headers, rows handed out in random
   portions, frames read through windows of a few bytes, 16-bit samples against 32-bit ones, and both wavelets against their definitions.
-- `scripts/mutants.py` plants 154 bugs and expects each to be caught.
+- `scripts/mutants.py` plants 158 bugs and expects each to be caught.
 - `scripts/check-host.mjs` tests `web/htj2k.mjs`: every kind of input and output, every size, how much of a frame is copied for it, frames that are never in
   memory whole, tile-part lengths in all their forms, and what is left after errors.
 - `scripts/check-safety.sh` rejects `std.Unsafe` and similar escape hatches, and `scripts/check-proofs.sh` bounds checks in the innermost loops.
@@ -339,7 +366,10 @@ export PATH="$HOME/.blood/bin:$PATH"
 scripts/build-refs.sh      # references, once
 scripts/heldout.sh         # the held-out images that the tests use, once
 scripts/build.sh           # Blood: the modules, the native library and what tests it
+scripts/fetch-suites.sh    # the public test suites at fixed versions, once: 400 MB
+scripts/suite-blocks.sh    # the code blocks of the JPEG committee's streams, once: 300 MB
 scripts/test.sh
+node scripts/conformance.mjs -v    # only the suites, with a line for each stream
 scripts/build-rivals.sh    # the other decoders, once: fetches them at fixed versions; minutes the first time
 python3 -I scripts/make-bench-frames.py               # the frames that the next one needs besides the test images, once
 node bench/compare.mjs -m "what changed"              # all decoders, native and WebAssembly: writes BENCHMARKS.md, in a minute and a half
@@ -359,6 +389,7 @@ OpenJPH `27f647d8`, OpenHTJ2K `7a370ab8`, jedypod/htj2k `593b80dd` (as `htj2k-rs
 the other decoders by itself.
 `.tools` also needs emsdk and a Python venv (`py`) with cmake, ninja and numpy. `bench/ref/dump_hook.py` patches a copy of OpenJPH to write
 code blocks; `scripts/dump-one.sh` and `scripts/heldout.sh` use it to fill `corpus/`, and `scripts/corpus.py` tells what is in a file of it.
+The suites have terms of their own, and the committee's files are only free for products that claim or test conformance, so none of this is in the repository.
 
 `testdata/` is all that `blood test` needs: a few blocks of each corpus file (`scripts/make-fixtures.py`) and small frames
 (`scripts/make-frames.mjs`).

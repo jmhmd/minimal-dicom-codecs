@@ -1,6 +1,7 @@
 // Native harness: checks every decoder against the corpus, then times them interleaved.
 //   native verify FILE...        exit 1 on any mismatch
 //   native bench [-r ROUNDS] FILE...
+//   native fill FILE...          for blocks without samples: writes those that OpenJPH's scalar decoder makes of them
 // Every timed pass decodes the whole file. Implementations alternate within a round, so drift
 // (thermal, other processes) hits all of them alike. The table shows the median and the best.
 #include <algorithm>
@@ -131,6 +132,15 @@ static int verify(Corpus& c) {
   return bad;
 }
 
+static int fill(const char* path) {
+  Corpus c = load(path); FILE* f = fopen(path, "wb"); if (!f) { perror(path); return 1; }
+  for (Rec& r : c.recs) {
+    r.ok = ojph_scalar(c, r); fwrite(&r, 4, 8, f); fwrite(&c.code[r.code], 1, (r.l1 + r.l2 + 3) & ~3u, f);
+    for (uint32_t y = 0; y < r.h; ++y) fwrite(out + (size_t)y * stride_of(r), 4, r.w, f);
+  }
+  return fclose(f);
+}
+
 // The 5/3 wavelet, one level, with samples of 32 and of 16 bits, against OpenJPH and against the definition in T.800 written out plainly.
 static std::vector<int32_t> plain53(const std::vector<int32_t>* b, int bs, int w, int h) {
   std::vector<int32_t> a((size_t)w * h);
@@ -189,12 +199,13 @@ static int wavelet(bool timing, int rounds) {
 
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "wavelet")) return wavelet(false, 0) || (argc == 2 && wavelet(true, 15));
-  if (argc < 3) { fprintf(stderr, "usage: native verify|bench [-r N] FILE...\n"); return 2; }
+  if (argc < 3) { fprintf(stderr, "usage: native verify|bench|fill [-r N] FILE...\n"); return 2; }
   bool timing = !strcmp(argv[1], "bench"); int rounds = 15, a = 2;
   if (!strcmp(argv[a], "-r")) { rounds = atoi(argv[a + 1]); a += 2; }
   posix_memalign(&ws, 64, hb_workspace_size()); memset(ws, 0, hb_workspace_size());
   posix_memalign((void**)&out, 64, OUT * 4);
   int bad = 0; size_t blocks = 0;
+  if (!strcmp(argv[1], "fill")) { for (; a < argc; ++a) bad |= fill(argv[a]); return bad; }
   if (timing) { printf("%-14s", "Msamples/s"); for (auto& i : IMPLS) printf(" %20s", i.name); printf("   (median / best)\n"); }
   for (; a < argc; ++a) {
     Corpus c = load(argv[a]); blocks += c.recs.size();

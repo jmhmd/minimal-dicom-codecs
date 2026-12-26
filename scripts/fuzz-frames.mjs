@@ -109,7 +109,7 @@ export function make(seed) {
   if (comps === 3) args.push("-colour_trans", r.chance(0.6)); else if (tinted) args.push("-colour_trans", true);
   if (!lossless) args.push("-qstep", r.pick([0.00005, 0.0005, 0.002, 0.01, 0.05]));
   // PCRL and CPRL are only read with one precinct per resolution.
-  if (!joined && (order === "LRCP" || order === "RLCP" || order === "RPCL") && r.chance(0.4)) args.push("-precincts", Array.from({ length: 1 + r.below(3) }, () => `{${2 ** (4 + r.below(6))},${2 ** (4 + r.below(6))}}`).join(","));
+  if (!joined && (order === "LRCP" || order === "RLCP" || order === "RPCL") && r.chance(0.4)) args.push("-precincts", Array.from({ length: 1 + r.below(3) }, () => `{${2 ** (1 + r.below(9))},${2 ** (1 + r.below(9))}}`).join(","));
   if (!joined && r.chance(0.25)) args.push("-tileparts", r.pick(["R", "C", "RC"]));
   if (!joined && r.chance(0.2)) args.push("-tlm_marker", true);
   const pixels = new view.constructor(plane * comps); for (let c = 0; c < comps; c++) for (let i = 0; i < plane; i++) pixels[i * comps + c] = view[c * plane + i];

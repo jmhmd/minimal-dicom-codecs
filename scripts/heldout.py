@@ -64,3 +64,7 @@ pgm("full16", lifted(hl, -4000), 16, f"{R} -num_decomps 1")
 # Each row of quads has samples of exactly one power of two, up to 16384. That is the largest that an exponent stands for, so a limit for 16 bits
 # that is too high by one shows only here.
 pgm("small_powers", lifted(2 ** np.minimum(np.arange(32)[:, None] // 2, 14) * r.integers(-1, 2, (32, 8)), 0), 16, f"{R} -num_decomps 1 -block_size {{8,8}}")
+# Precincts smaller than a block make blocks of 4x2, 2x4, 1x1 and 2x2 samples of the one, and in the other blocks four wide whose last one reaches past
+# the end of its row.
+pgm("small_dots", small[:30, :31], 16, f"{R} -num_decomps 3 -precincts {{8,4}},{{4,8}},{{2,2}}")
+pgm("small_fours", small[:, :45], 16, f"{R} -num_decomps 3 -precincts {{8,8}}")
