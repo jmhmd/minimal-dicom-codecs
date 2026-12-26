@@ -21,4 +21,12 @@ export const load = {
   openjph: () => cornerstone("codec-openjph/dist/openjphjs", "HTJ2KDecoder"),
   jxl: () => cornerstone("codec-libjxl/dist/jpegxlwasm_decode", "JpegXLDecoder"),
   openjpeg: () => cornerstone("codec-openjpeg/dist/openjpegwasm_decode", "J2KDecoder"),
+  /** Three colours of 8 bits and up to 65,536 pixels. It hands them out separately, each at its own size. */
+  openhtj2k: async () => {
+    const { default: create } = await import("/openhtj2k/libopen_htj2k_simd.js"), M = await create({ print() {}, printErr() {} }), data = M._malloc(1 << 20), parts = [0, 1, 2].map(() => M._malloc(1 << 16));
+    return (bytes) => {
+      M.HEAPU8.set(bytes, data); const d = M._create_decoder(data, bytes.length, 0); M._parse_j2c_data(d); const sizes = parts.map((_, i) => M._get_width(d, i) * M._get_height(d, i));
+      M._invoke_decoder_planar_u8(d, ...parts); M._release_j2c_data(d); return parts.map((p, i) => M.HEAPU8.subarray(p, p + sizes[i]));
+    };
+  },
 };

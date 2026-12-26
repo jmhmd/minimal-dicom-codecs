@@ -1,5 +1,5 @@
 """What the Python scripts in this folder share: the index of public slides, parts of remote files, coders, and a score for visible differences."""
-import io, os, struct, subprocess, tempfile, warnings
+import glob, io, os, struct, subprocess, tempfile, warnings
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import Pool
 
@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "../.."))
 WORK = os.path.join(ROOT, "build/pathology")
 OPENJPH = os.path.join(ROOT, ".tools/ojph-dump-src/b/src/apps")
+OPENHTJ2K = os.path.join(WORK, "openhtj2k")
 JPEGLI = os.path.join(WORK, "jpegli/build/tools/cjpegli")
 JPEG, JPEG2000 = "1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.91"
 TMP = tempfile.mkdtemp(prefix="pathology-")
@@ -115,6 +116,25 @@ def from_htj2k(b):
     source, target = f"{TMP}/{os.getpid()}-in.j2c", f"{TMP}/{os.getpid()}-out.ppm"
     with open(source, "wb") as f: f.write(b)
     _run([f"{OPENJPH}/ojph_expand/ojph_expand", "-i", source, "-o", target]); return np.array(Image.open(target).convert("RGB"))
+
+
+def convert(b):
+    """JPEG 2000 as HTJ2K, or the other way round. OpenHTJ2K swaps the last coding step only, so the numbers behind the pixels stay as they are."""
+    source, target = (f"{TMP}/{os.getpid()}-{n}.j2c" for n in ("from", "to"))
+    with open(source, "wb") as f: f.write(b)
+    _run([f"{OPENHTJ2K}/transcode", "-i", source, "-o", target, "-num_threads", "1"])
+    with open(target, "rb") as f: return f.read()
+
+
+def planes(b):
+    """The components of a JPEG 2000 or HTJ2K file, each at its own size, as OpenHTJ2K decodes them."""
+    source, out = f"{TMP}/{os.getpid()}-planes.j2c", []
+    with open(source, "wb") as f: f.write(b)
+    _run([f"{OPENHTJ2K}/decode", "-i", source, "-o", source[:-3] + "pgx", "-num_threads", "1"])
+    for name in sorted(glob.glob(f"{TMP}/{os.getpid()}-planes*.pgx")):
+        with open(name, "rb") as f: head, data = f.read().split(b"\n", 1)
+        os.remove(name); w, h = map(int, head.split()[-2:]); out.append(np.frombuffer(data, np.uint8).reshape(h, w))
+    return out
 
 
 def jpeg(a, quality): return imagecodecs.jpeg8_encode(a, level=quality, subsampling="444", optimize=True)

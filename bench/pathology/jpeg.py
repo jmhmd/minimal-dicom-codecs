@@ -1,5 +1,5 @@
 """JPEG slides over their whole area, empty glass included: what packing as JPEG XL saves and costs, and what an HTJ2K copy would take. Also saves tiles
-for shown.mjs."""
+for shown.mjs and cloudflare.mjs."""
 import time
 
 from common import *
@@ -14,6 +14,8 @@ def work(job):
     number, size, tiles = job; headers = {split(t)[0] for t in tiles}; assert len(headers) == 1; header, = headers
     start = time.process_time(); packed = [pack(t) for t in tiles]; packing = time.process_time() - start
     start = time.process_time(); assert [unpack(*p, header) for p in packed] == tiles; restoring = time.process_time() - start
+    if number % 7 == 0:
+        for i, t in enumerate(tiles[:24]): save("jpeg", f"{number:03}-{i:02}.jpg", t)
     exact, copies = [], []
     for t, (p, _) in sorted(zip(tiles, packed), key=lambda x: len(x[0]))[int(len(tiles) * .85):][:1] if number < 90 else []:  # tissue
         a = from_jpeg(t); exact.append(len(htj2k(a, levels=3)) / len(t))

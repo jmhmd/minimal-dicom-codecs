@@ -8,12 +8,14 @@ import { answer, Link, serve } from "../delivery/link.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url)), ROOT = join(HERE, "../..");
 const WORK = join(ROOT, "build/pathology");
 const DECODER = { "/htj2k.mjs": join(ROOT, "web/htj2k.mjs"), "/htj2k.wasm": join(ROOT, "build/dist/htj2k.wasm") };
+const FOLDERS = { npm: join(WORK, "npm/node_modules"), openhtj2k: join(ROOT, "build/rivals/ohtj2k-web/html") };
 const type = (url) => (url === "/" ? "text/html" : /\.m?js$/.test(url) ? "text/javascript" : url.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
 
 function read(url, page) {
   if (url === "/") return Buffer.from(`<!doctype html><script type=module src=/${page}></script>`);
   if (url.startsWith("/list/")) return Buffer.from(JSON.stringify(readdirSync(join(WORK, url.slice(6))).sort()));
-  return readFileSync(DECODER[url] ?? (url.startsWith("/npm/") ? join(WORK, "npm/node_modules", url.slice(5)) : url.endsWith(".js") ? join(HERE, url) : join(WORK, url)));
+  const [, first, ...rest] = url.split("/");
+  return readFileSync(DECODER[url] ?? (FOLDERS[first] ? join(FOLDERS[first], ...rest) : url.endsWith(".js") ? join(HERE, url) : join(WORK, url)));
 }
 
 /** Prints what the page writes to its console, until it writes "done". With a link, the page switches it on and off through /link/on and /link/off. */
