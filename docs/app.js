@@ -3,40 +3,32 @@ import { createDecoder, FrameError } from "./htj2k.mjs";
 const $ = (id) => document.getElementById(id);
 
 const fmtBytes = (n) => {
-  if (n === undefined || n === null) return "—";
+  if (n === undefined || n === null) return "-";
   if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MB`;
   if (n >= 1024) return `${(n / 1024).toFixed(n >= 102400 ? 0 : 1)} KB`;
   return `${n} B`;
 };
 const fmtKB = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1000)} KB`);
-const fmtMs = (v) => (v === undefined ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const fmtMs = (v) => (v === undefined ? "-" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 const fmtLiveMs = (v) => (v < 0.05 ? "<0.1 ms" : `${v.toFixed(2)} ms`);
-const fmtMB = (b) => (b === undefined ? "–" : (b / 1048576).toFixed(1));
+const fmtMB = (b) => (b === undefined ? "-" : (b / 1048576).toFixed(1));
 const geomMean = (arr) => (arr.length ? Math.exp(arr.reduce((s, v) => s + Math.log(v), 0) / arr.length) : undefined);
 
-// Extract raw HTJ2K codestream from .j2c/.j2k/.jhc, .jph/.jp2 boxes, or basic single-frame encapsulated .dcm
+// Extract raw HTJ2K codestream from .j2c/.j2k/.jhc, .jph/.jp2 boxes, or single-frame encapsulated .dcm
 function extractCodestream(raw) {
   if (raw.length >= 4 && raw[0] === 0xff && raw[1] === 0x4f && raw[2] === 0xff && raw[3] === 0x51) {
     return { bytes: raw, container: "Raw codestream" };
   }
   const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  // DICOM Part 10
   if (raw.length > 132 && raw[128] === 0x44 && raw[129] === 0x49 && raw[130] === 0x43 && raw[131] === 0x4d) {
-    // Search for Pixel Data tag (7FE0,0010) then encapsulated items (FFFE,E000)
     let pix = -1;
     for (let i = raw.length - 8; i >= 132; i--) {
-      if (raw[i] === 0xe0 && raw[i + 1] === 0x7f && raw[i + 2] === 0x10 && raw[i + 3] === 0x00) {
-        pix = i;
-        break;
-      }
+      if (raw[i] === 0xe0 && raw[i + 1] === 0x7f && raw[i + 2] === 0x10 && raw[i + 3] === 0x00) { pix = i; break; }
     }
     if (pix >= 0) {
       let item = -1;
       for (let i = pix + 4; i + 8 <= raw.length; i++) {
-        if (raw[i] === 0xfe && raw[i + 1] === 0xff && raw[i + 2] === 0x00 && raw[i + 3] === 0xe0) {
-          item = i;
-          break;
-        }
+        if (raw[i] === 0xfe && raw[i + 1] === 0xff && raw[i + 2] === 0x00 && raw[i + 3] === 0xe0) { item = i; break; }
       }
       if (item >= 0) {
         const parts = [];
@@ -47,20 +39,18 @@ function extractCodestream(raw) {
           parts.push(raw.subarray(p + 8, p + 8 + len));
           p += 8 + len;
         }
-        const frags = parts.slice(1); // skip Basic Offset Table
+        const frags = parts.slice(1);
         if (frags.length > 0) {
-          const total = frags.reduce((s, f) => s + f.length, 0);
-          const merged = new Uint8Array(total);
+          const merged = new Uint8Array(frags.reduce((s, f) => s + f.length, 0));
           let off = 0;
           for (const f of frags) { merged.set(f, off); off += f.length; }
           if (merged.length >= 4 && merged[0] === 0xff && merged[1] === 0x4f) {
-            return { bytes: merged, container: "DICOM encapsulated" };
+            return { bytes: merged, container: "DICOM" };
           }
         }
       }
     }
   }
-  // JP2 / JPH box container
   for (let p = 0; p + 8 <= raw.length;) {
     let n = dv.getUint32(p, false);
     let head = 8;
@@ -73,21 +63,18 @@ function extractCodestream(raw) {
     }
     if (n < head || p + n > raw.length) break;
     if (raw[p + 4] === 0x6a && raw[p + 5] === 0x70 && raw[p + 6] === 0x32 && raw[p + 7] === 0x63) {
-      return { bytes: raw.subarray(p + head, p + n), container: "JPH / JP2 box" };
+      return { bytes: raw.subarray(p + head, p + n), container: "JPH / JP2" };
     }
     p += n;
   }
-  // Fallback: locate SOC+SIZ marker if embedded
   for (let i = 0; i + 4 <= raw.length; i++) {
     if (raw[i] === 0xff && raw[i + 1] === 0x4f && raw[i + 2] === 0xff && raw[i + 3] === 0x51) {
-      return { bytes: raw.subarray(i), container: "Embedded codestream" };
+      return { bytes: raw.subarray(i), container: "Embedded" };
     }
   }
-  return { bytes: raw, container: "Raw input" };
+  return { bytes: raw, container: "Raw" };
 }
 
-// Compute robust auto Window/Level and full min/max for grayscale images.
-// Ignores large padding spikes at `min` (e.g. circular CT FOV padding at -2000) so anatomy renders with crisp contrast.
 function analyzeGrayscale(pixels) {
   let min = Infinity, max = -Infinity;
   const len = pixels.length;
@@ -104,10 +91,7 @@ function analyzeGrayscale(pixels) {
   if (skipMin) {
     for (let i = 0; i < len; i++) {
       const v = pixels[i];
-      if (v > min) {
-        if (v < loVal) loVal = v;
-        activeCount++;
-      }
+      if (v > min) { if (v < loVal) loVal = v; activeCount++; }
     }
   } else {
     loVal = min;
@@ -131,15 +115,9 @@ function analyzeGrayscale(pixels) {
     if (acc >= hiTarget) { pHi = loVal + (b / 1023) * span; break; }
   }
   if (pHi <= pLo) { pLo = loVal; pHi = max; }
-  return {
-    min,
-    max,
-    autoWindow: Math.max(1, Math.round(pHi - pLo)),
-    autoLevel: Math.round((pHi + pLo) / 2),
-  };
+  return { min, max, autoWindow: Math.max(1, Math.round(pHi - pLo)), autoLevel: Math.round((pHi + pLo) / 2) };
 }
 
-// Render decoded HTJ2K pixels to a canvas using current W/L settings
 function renderPixelsToCanvas(canvas, frame, wl) {
   const { width, height, components, bits, pixels } = frame;
   canvas.width = width;
@@ -158,10 +136,7 @@ function renderPixelsToCanvas(canvas, frame, wl) {
       if (v < 0) v = 0;
       else if (v > 255) v = 255;
       const g = invert ? 255 - (v | 0) : (v | 0);
-      dst[o] = g;
-      dst[o + 1] = g;
-      dst[o + 2] = g;
-      dst[o + 3] = 255;
+      dst[o] = g; dst[o + 1] = g; dst[o + 2] = g; dst[o + 3] = 255;
     }
   } else if (components === 2) {
     const shift = Math.max(0, bits - 8);
@@ -173,10 +148,7 @@ function renderPixelsToCanvas(canvas, frame, wl) {
   } else if (components === 3) {
     if (bits <= 8) {
       for (let i = 0, s = 0, o = 0; i < count; i++, s += 3, o += 4) {
-        dst[o] = pixels[s];
-        dst[o + 1] = pixels[s + 1];
-        dst[o + 2] = pixels[s + 2];
-        dst[o + 3] = 255;
+        dst[o] = pixels[s]; dst[o + 1] = pixels[s + 1]; dst[o + 2] = pixels[s + 2]; dst[o + 3] = 255;
       }
     } else {
       const scale = 255 / ((1 << bits) - 1);
@@ -199,17 +171,13 @@ function renderPixelsToCanvas(canvas, frame, wl) {
   ctx.putImageData(img, 0, 0);
 }
 
-// App State
 const state = {
   decoder: null,
   samples: [],
-  activeSampleId: null,
   fileName: "",
-  container: "",
   bytes: null,
   fullInfo: null,
-  breakpoints: [],
-  levels: [], // [{ reduce, width, height, prefixBytes, pct, decodeMs, frame }]
+  levels: [],
   activeReduce: 0,
   fitMode: true,
   wl: { min: 0, max: 255, autoWindow: 255, autoLevel: 128, window: 255, level: 128, invert: false },
@@ -219,9 +187,8 @@ const state = {
 
 function showError(msg) {
   const el = $("error-banner");
-  if (!msg) { el.hidden = true; el.textContent = ""; return; }
-  el.hidden = false;
-  el.textContent = msg;
+  el.hidden = !msg;
+  el.textContent = msg || "";
 }
 
 function stopProgressive() {
@@ -230,17 +197,24 @@ function stopProgressive() {
     state.progressiveTimer = null;
   }
   $("prog-wrap").hidden = true;
-  $("btn-progressive").textContent = "▶ Simulate progressive load";
+  $("btn-progressive").textContent = "Play progressive";
+}
+
+function syncStageCursor() {
+  const isGray = !!(state.fullInfo && state.fullInfo.components === 1);
+  const stage = $("canvas-stage");
+  stage.classList.toggle("wl-draggable", isGray);
+  stage.classList.toggle("pan-draggable", !isGray && !state.fitMode);
 }
 
 function syncWLControls() {
-  const isGray = state.fullInfo && state.fullInfo.components === 1;
+  const isGray = !!(state.fullInfo && state.fullInfo.components === 1);
   $("wl-bar").classList.toggle("disabled", !isGray);
   $("btn-wl-auto").disabled = !isGray;
   $("btn-wl-full").disabled = !isGray;
   $("btn-invert").disabled = !isGray;
-  $("canvas-stage").classList.toggle("wl-draggable", isGray);
   $("btn-invert").classList.toggle("active", state.wl.invert);
+  syncStageCursor();
 
   if (!isGray) {
     $("wl-window-val").textContent = "RGB";
@@ -289,8 +263,8 @@ function selectResolution(reduce, { freshDecode = true } = {}) {
 
   const label = reduce === 0 ? "Full" : `1/${1 << reduce}`;
   $("hud-name").textContent = state.fileName;
-  $("hud-res").textContent = `${label} · ${item.width}×${item.height}`;
-  $("hud-prefix").textContent = `Input: ${fmtBytes(item.prefixBytes)} (${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%)`;
+  $("hud-res").textContent = `${label} ${item.width}x${item.height}`;
+  $("hud-prefix").textContent = `${fmtBytes(item.prefixBytes)} (${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%)`;
   $("hud-time").textContent = fmtLiveMs(ms);
 
   renderPixelsToCanvas($("main-canvas"), item.frame, state.wl);
@@ -323,22 +297,19 @@ function loadCodestream(rawBytes, fileName) {
   } catch (e) {
     if (e instanceof FrameError) {
       const extra = e.reason === "unsupported"
-        ? " This decoder accepts single-tile, 1-layer, unsubsampled HTJ2K codestreams up to 16 bits (no legacy J2K blocks or multi-tile streams)."
+        ? " Accepts single-tile, 1-layer, unsubsampled HTJ2K streams up to 16 bits."
         : "";
       showError(`Cannot decode "${fileName}": ${e.reason}.${extra}`);
     } else {
-      showError(`Failed to inspect "${fileName}": ${e.message}`);
+      showError(`Failed to read "${fileName}": ${e.message}`);
     }
     return;
   }
 
   state.fileName = fileName;
-  state.container = container;
   state.bytes = bytes;
   state.fullInfo = fullInfo;
-  state.breakpoints = bp;
 
-  // Decode all resolution levels (from full down to max levels) using strictly their leading byte prefix!
   const levels = [];
   for (let r = 0; r <= fullInfo.levels; r++) {
     const prefixBytes = bp[r] && bp[r] <= bytes.length ? bp[r] : bytes.length;
@@ -347,48 +318,24 @@ function loadCodestream(rawBytes, fileName) {
     let frame;
     try {
       frame = state.decoder.decode(prefix, { reduce: r });
-    } catch (e) {
-      // Fallback to full bytes if progression order doesn't allow strict prefix for this level
+    } catch {
       const t1 = performance.now();
       frame = state.decoder.decode(bytes, { reduce: r });
-      levels.push({
-        reduce: r,
-        width: frame.width,
-        height: frame.height,
-        prefixBytes: bytes.length,
-        pct: 100,
-        decodeMs: performance.now() - t1,
-        frame,
-      });
+      levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes: bytes.length, pct: 100, decodeMs: performance.now() - t1, frame });
       continue;
     }
-    levels.push({
-      reduce: r,
-      width: frame.width,
-      height: frame.height,
-      prefixBytes,
-      pct: (100 * prefixBytes) / bytes.length,
-      decodeMs: performance.now() - t0,
-      frame,
-    });
+    levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes, pct: (100 * prefixBytes) / bytes.length, decodeMs: performance.now() - t0, frame });
   }
   state.levels = levels;
 
-  // Compute initial auto Window/Level from the full-resolution decoded frame
   if (fullInfo.components === 1) {
     const stats = analyzeGrayscale(levels[0].frame.pixels);
-    state.wl = {
-      ...stats,
-      window: stats.autoWindow,
-      level: stats.autoLevel,
-      invert: false,
-    };
+    state.wl = { ...stats, window: stats.autoWindow, level: stats.autoLevel, invert: false };
   } else {
     state.wl = { min: 0, max: 255, autoWindow: 255, autoLevel: 128, window: 255, level: 128, invert: false };
   }
   syncWLControls();
 
-  // Render resolution ladder (Full -> smallest)
   const ladder = $("res-ladder");
   ladder.innerHTML = "";
   for (const item of levels) {
@@ -396,23 +343,22 @@ function loadCodestream(rawBytes, fileName) {
     btn.type = "button";
     btn.className = "res-row";
     btn.dataset.reduce = String(item.reduce);
-    const label = item.reduce === 0 ? "Full (reduce 0)" : `1/${1 << item.reduce} (reduce ${item.reduce})`;
+    const label = item.reduce === 0 ? "Full" : `1/${1 << item.reduce}`;
     btn.innerHTML = `
       <div class="res-top">
         <span class="res-title">${label}</span>
-        <span class="res-dims">${item.width}×${item.height}</span>
+        <span class="res-dims">${item.width}x${item.height}</span>
         <span class="res-time">${fmtLiveMs(item.decodeMs)}</span>
       </div>
       <div class="res-bar-row">
         <div class="res-bar-track"><div class="res-bar-fill" style="width:${Math.max(2, item.pct).toFixed(1)}%"></div></div>
-        <span class="res-bytes">${fmtBytes(item.prefixBytes)} · ${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%</span>
+        <span class="res-bytes">${fmtBytes(item.prefixBytes)} (${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%)</span>
       </div>
     `;
     btn.addEventListener("click", () => { stopProgressive(); selectResolution(item.reduce, { freshDecode: true }); });
     ladder.appendChild(btn);
   }
 
-  // Render side-by-side thumbnail strip (smallest -> Full to visually show progressive refinement)
   const strip = $("subres-strip");
   strip.innerHTML = "";
   state.thumbCanvases.clear();
@@ -430,16 +376,9 @@ function loadCodestream(rawBytes, fileName) {
 
     const lvlName = item.reduce === 0 ? "Full" : `1/${1 << item.reduce}`;
     const meta = document.createElement("div");
-    meta.className = "thumb-meta";
     meta.innerHTML = `
-      <div class="thumb-row">
-        <span class="thumb-level">${lvlName}</span>
-        <span class="thumb-dims">${item.width}×${item.height}</span>
-      </div>
-      <div class="thumb-row">
-        <span class="thumb-bytes">${fmtBytes(item.prefixBytes)} (${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%)</span>
-        <span class="thumb-ms">${fmtLiveMs(item.decodeMs)}</span>
-      </div>
+      <div class="thumb-row"><span class="thumb-level">${lvlName}</span><span class="thumb-dims">${item.width}x${item.height}</span></div>
+      <div class="thumb-row"><span class="thumb-bytes">${fmtBytes(item.prefixBytes)} (${item.pct.toFixed(item.pct < 10 ? 1 : 0)}%)</span><span class="thumb-ms">${fmtLiveMs(item.decodeMs)}</span></div>
     `;
     card.appendChild(wrap);
     card.appendChild(meta);
@@ -447,19 +386,18 @@ function loadCodestream(rawBytes, fileName) {
     strip.appendChild(card);
   }
   const smallest = levels[levels.length - 1];
-  $("strip-summary").textContent = `${levels.length} levels · coarsest preview needs ${fmtBytes(smallest.prefixBytes)} (${smallest.pct.toFixed(1)}%)`;
+  $("strip-summary").textContent = `${levels.length} levels, smallest from ${fmtBytes(smallest.prefixBytes)} (${smallest.pct.toFixed(1)}%)`;
 
-  // Metadata grid
   const rawBytesCount = fullInfo.width * fullInfo.height * fullInfo.components * (fullInfo.bits > 8 ? 2 : 1);
   const ratio = rawBytesCount / bytes.length;
   const bpp = (bytes.length * 8) / (fullInfo.width * fullInfo.height * fullInfo.components);
   const metaRows = [
-    ["Dimensions", `${fullInfo.width} × ${fullInfo.height}`],
-    ["Sample format", `${fullInfo.bits}-bit ${fullInfo.signed ? "signed" : "unsigned"} · ${fullInfo.components} ch`],
-    ["Coded size", `${fmtBytes(bytes.length)} (${bpp.toFixed(2)} b/sample)`],
-    ["Compression", `${ratio.toFixed(1)}× vs ${fmtBytes(rawBytesCount)} raw`],
-    ["DWT levels", `${fullInfo.levels} (${fullInfo.levels + 1} resolutions)`],
-    ["Container", container],
+    ["Size", `${fullInfo.width} x ${fullInfo.height}`],
+    ["Samples", `${fullInfo.bits}-bit ${fullInfo.signed ? "signed" : "unsigned"}, ${fullInfo.components} ch`],
+    ["Coded", `${fmtBytes(bytes.length)} (${bpp.toFixed(2)} b/sample)`],
+    ["Ratio", `${ratio.toFixed(1)}x vs ${fmtBytes(rawBytesCount)}`],
+    ["Levels", `${fullInfo.levels} (${fullInfo.levels + 1} sizes)`],
+    ["Input", container],
   ];
   $("meta-grid").innerHTML = metaRows
     .map(([k, v]) => `<div class="meta-item"><dt>${k}</dt><dd>${v}</dd></div>`)
@@ -469,43 +407,38 @@ function loadCodestream(rawBytes, fileName) {
 }
 
 async function selectSample(sample) {
-  state.activeSampleId = sample.id;
   for (const btn of $("sample-list").querySelectorAll(".sample-btn")) {
     btn.classList.toggle("active", btn.dataset.id === sample.id);
   }
   try {
     const res = await fetch(sample.file);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = new Uint8Array(await res.arrayBuffer());
-    loadCodestream(buf, `${sample.label} (${sample.file.split("/").pop()})`);
+    loadCodestream(new Uint8Array(await res.arrayBuffer()), sample.file.split("/").pop());
   } catch (e) {
-    showError(`Failed to load sample ${sample.file}: ${e.message}`);
+    showError(`Failed to load ${sample.file}: ${e.message}`);
   }
 }
 
 function runProgressiveSimulation() {
   if (!state.levels.length) return;
-  if (state.progressiveTimer) {
-    stopProgressive();
-    return;
-  }
+  if (state.progressiveTimer) { stopProgressive(); return; }
   const steps = [...state.levels].reverse();
   let idx = 0;
   $("prog-wrap").hidden = false;
-  $("btn-progressive").textContent = "■ Stop simulation";
+  $("btn-progressive").textContent = "Stop";
 
   const advance = () => {
     if (idx >= steps.length) {
-      state.progressiveTimer = setTimeout(() => stopProgressive(), 900);
+      state.progressiveTimer = setTimeout(() => stopProgressive(), 800);
       return;
     }
     const step = steps[idx++];
-    const lbl = step.reduce === 0 ? "Full lossless/final frame" : `Preview 1/${1 << step.reduce} (${step.width}×${step.height})`;
+    const lbl = step.reduce === 0 ? "Full size" : `1/${1 << step.reduce} (${step.width}x${step.height})`;
     $("prog-label").textContent = lbl;
-    $("prog-bytes").textContent = `${fmtBytes(step.prefixBytes)} / ${fmtBytes(state.bytes.length)} (${step.pct.toFixed(1)}%)`;
+    $("prog-bytes").textContent = `${fmtBytes(step.prefixBytes)} / ${fmtBytes(state.bytes.length)}`;
     $("prog-fill").style.width = `${Math.max(3, step.pct).toFixed(1)}%`;
     selectResolution(step.reduce, { freshDecode: true });
-    state.progressiveTimer = setTimeout(advance, idx === steps.length ? 450 : 620);
+    state.progressiveTimer = setTimeout(advance, idx === steps.length ? 400 : 580);
   };
   advance();
 }
@@ -515,13 +448,12 @@ function runLiveBenchmark() {
   if (!item || !state.decoder) return;
   const box = $("live-bench-box");
   box.hidden = false;
-  box.innerHTML = "Running warmup &amp; 30 iterations…";
+  box.textContent = "Timing 30 runs...";
 
   requestAnimationFrame(() => {
     setTimeout(() => {
       const slice = state.bytes.subarray(0, item.prefixBytes);
       const reduce = item.reduce;
-      // Warmup V8 / browser JIT
       for (let i = 0; i < 6; i++) state.decoder.decode(slice, { reduce });
       const runs = 30;
       const times = [];
@@ -534,72 +466,47 @@ function runLiveBenchmark() {
       const med = times[Math.floor(runs / 2)];
       const best = times[0];
       const samples = item.width * item.height * state.fullInfo.components;
-      const msps = med > 0 ? (samples / (med * 1000)).toFixed(0) : "∞";
+      const msps = med > 0 ? Math.round(samples / (med * 1000)) : 0;
       const lbl = reduce === 0 ? "Full" : `1/${1 << reduce}`;
-      box.innerHTML = `
-        <strong>Your browser (${lbl} · ${item.width}×${item.height}):</strong>
-        median <span class="mono"><strong>${med.toFixed(2)} ms</strong></span>
-        (best <span class="mono">${best.toFixed(2)} ms</span> · ~<span class="mono">${msps} Msamples/s</span>, 30 runs)
-      `;
+      box.innerHTML = `<span class="mono"><strong>${med.toFixed(2)} ms</strong></span> median (${lbl}, best ${best.toFixed(2)} ms${msps ? `, ${msps} Msamples/s` : ""})`;
     }, 20);
   });
 }
 
-// =========================================================================
-// Benchmarks section rendering (data-driven from benchmarks.json)
-// =========================================================================
+// Benchmarks
 const DECODER_META = {
-  blood: { name: "htj2k-blood (this)", short: "htj2k-blood", lang: "Blood", ours: true },
+  blood: { name: "htj2k-blood", short: "htj2k-blood", lang: "Blood", ours: true },
   openjph: { name: "OpenJPH 0.33.0 (SIMD)", short: "OpenJPH", lang: "C++" },
-  "openjph-own": { name: "OpenJPH 0.33.0 (repo module)", short: "OpenJPH repo", lang: "C++" },
-  cornerstone: { name: "OpenJPH (Cornerstone npm)", short: "Cornerstone npm", lang: "C++" },
+  "openjph-own": { name: "OpenJPH 0.33.0 (repo)", short: "OpenJPH repo", lang: "C++" },
+  cornerstone: { name: "OpenJPH (Cornerstone npm)", short: "Cornerstone", lang: "C++" },
   openhtj2k: { name: "OpenHTJ2K", short: "OpenHTJ2K", lang: "C++" },
   primejpeg: { name: "PrimeJPEG 0.1.5 (npm)", short: "PrimeJPEG npm", lang: "Rust" },
-  prime: { name: "PrimeJPEG 0.1.5 (decoder only)", short: "PrimeJPEG", lang: "Rust" },
+  prime: { name: "PrimeJPEG 0.1.5 (decoder)", short: "PrimeJPEG", lang: "Rust" },
   j2k: { name: "j2k 0.15.1", short: "j2k", lang: "Rust" },
   ndic: { name: "nd-image-codecs 0.4.0", short: "nd-image-codecs", lang: "Rust" },
 };
 
 let benchData = null;
-let activeBenchTab = "wasm-summary";
+let activeBenchTab = "wasm";
 let activeWasmMetric = "lossless";
 let activeNativeMetric = "lossless";
 let activeFrameGrid = "wasm-ms";
 
-function computeRatio(mine, other, ids) {
-  const vals = ids.filter((i) => mine[i] !== undefined && other[i] !== undefined).map((i) => other[i] / mine[i]);
-  return geomMean(vals);
-}
+const computeRatio = (mine, other, ids) => geomMean(ids.filter((i) => mine[i] !== undefined && other[i] !== undefined).map((i) => other[i] / mine[i]));
 
-function renderBarChart(title, subtitle, rows, formatVal, pillsHtml = "") {
+function renderBars(rows, formatVal) {
   const valid = rows.filter((r) => r.value !== undefined && Number.isFinite(r.value));
   const maxVal = Math.max(...valid.map((r) => r.value));
   const sorted = [...valid].sort((a, b) => a.value - b.value);
-
   return `
-    <div class="chart-card">
-      <div class="chart-head">
-        <div>
-          <h3>${title}</h3>
-          ${subtitle ? `<p class="section-sub">${subtitle}</p>` : ""}
+    <div class="bar-chart">
+      ${sorted.map((r) => `
+        <div class="bar-row${r.ours ? " ours" : ""}">
+          <div class="bar-label"><span>${r.label}</span><span class="lang">${r.lang}</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(1.5, (r.value / maxVal) * 100).toFixed(1)}%"></div></div>
+          <div class="bar-val">${formatVal(r.value)}</div>
         </div>
-        ${pillsHtml ? `<div class="pill-bar">${pillsHtml}</div>` : ""}
-      </div>
-      <div class="bar-chart">
-        ${sorted.map((r) => {
-          const pct = Math.max(1.5, (r.value / maxVal) * 100);
-          return `
-            <div class="bar-row${r.ours ? " ours" : ""}">
-              <div class="bar-label">
-                <span>${r.label}</span>
-                <span class="lang-tag">${r.lang}</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
-              <div class="bar-val">${formatVal(r.value)}</div>
-            </div>
-          `;
-        }).join("")}
-      </div>
+      `).join("")}
     </div>
   `;
 }
@@ -607,7 +514,7 @@ function renderBarChart(title, subtitle, rows, formatVal, pillsHtml = "") {
 function renderBenchmarks() {
   if (!benchData) return;
   const { date, machine, wasm, native, frames } = benchData;
-  $("bench-subtitle").textContent = `Measured ${date} UTC on ${machine}. Single-threaded everywhere; lower is better.`;
+  $("bench-subtitle").textContent = `Measured ${date} UTC on ${machine}. Single-threaded, lower is better.`;
 
   const fullIds = frames.map((f) => f.id);
   const lossyIds = fullIds.filter((i) => /lossy/.test(i));
@@ -616,219 +523,149 @@ function renderBenchmarks() {
   const slowIds = Object.keys(wasm.blood.slow);
   const wasmNames = Object.keys(wasm);
   const nativeNames = Object.keys(native);
+  const out = $("bench-content");
 
-  const container = $("bench-content");
-
-  if (activeBenchTab === "wasm-summary") {
+  if (activeBenchTab === "wasm") {
     const metrics = [
-      { id: "lossless", label: "Lossless speed", sub: "Geometric mean time multiple vs htj2k-blood (lower is faster)", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, losslessIds) },
-      { id: "lossy", label: "Lossy 9/7 speed", sub: "Geometric mean time multiple vs htj2k-blood (nd-image-codecs has no 9/7)", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, lossyIds) },
-      { id: "small", label: "Quarter size (/4)", sub: "1/4 width & height decoded from leading byte prefix", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, smallIds) },
-      { id: "slow", label: "Efficiency cores", sub: "Low-clock background cores standing in for mobile CPUs", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(wasm.blood.slow, wasm[n].slow, slowIds) },
-      { id: "memory", label: "Wasm memory", sub: "Geometric mean of WebAssembly pages written per frame", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(wasm.blood.used, wasm[n].used, fullIds) },
-      { id: "size", label: "Download (brotli)", sub: "Wasm module + JS host compressed with brotli", fmt: (v) => fmtKB(v), fn: (n) => wasm[n].size.brotli },
+      { id: "lossless", label: "Lossless", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, losslessIds) },
+      { id: "lossy", label: "Lossy 9/7", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, lossyIds) },
+      { id: "small", label: "Quarter size", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(wasm.blood.ms, wasm[n].ms, smallIds) },
+      { id: "slow", label: "Slow cores", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(wasm.blood.slow, wasm[n].slow, slowIds) },
+      { id: "memory", label: "Memory", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(wasm.blood.used, wasm[n].used, fullIds) },
+      { id: "size", label: "Download", fmt: (v) => fmtKB(v), fn: (n) => wasm[n].size.brotli },
     ];
     const m = metrics.find((x) => x.id === activeWasmMetric) || metrics[0];
-    const pills = metrics.map((x) => `<button type="button" class="metric-pill${x.id === m.id ? " active" : ""}" data-wasm-metric="${x.id}">${x.label}</button>`).join("");
-    const chartRows = wasmNames.map((n) => ({
-      label: DECODER_META[n].name,
-      lang: DECODER_META[n].lang,
-      ours: !!DECODER_META[n].ours,
-      value: m.fn(n),
-    }));
+    const pills = metrics.map((x) => `<button type="button" class="metric-btn${x.id === m.id ? " active" : ""}" data-wasm-metric="${x.id}">${x.label}</button>`).join("");
+    const bars = renderBars(wasmNames.map((n) => ({ label: DECODER_META[n].name, lang: DECODER_META[n].lang, ours: !!DECODER_META[n].ours, value: m.fn(n) })), m.fmt);
 
-    // Summary table
-    const tableRows = wasmNames.map((n) => ({
-      id: n,
-      meta: DECODER_META[n],
-      lossless: computeRatio(wasm.blood.ms, wasm[n].ms, losslessIds),
-      lossy: computeRatio(wasm.blood.ms, wasm[n].ms, lossyIds),
-      small: computeRatio(wasm.blood.ms, wasm[n].ms, smallIds),
-      slow: computeRatio(wasm.blood.slow, wasm[n].slow, slowIds),
-      size: wasm[n].size.brotli,
-      mem: computeRatio(wasm.blood.used, wasm[n].used, fullIds),
-    }));
-
-    const tableHtml = `
-      <div class="table-card">
-        <div class="chart-head"><h3>WebAssembly in V8 — Summary Multiples</h3><span class="tiny-note">1.00× = htj2k-blood baseline</span></div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th class="left">Decoder</th>
-                <th class="left">Language</th>
-                <th>Lossless</th>
-                <th>Lossy</th>
-                <th>Quarter (/4)</th>
-                <th>Slow cores</th>
-                <th>Download</th>
-                <th>Memory</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${tableRows.map((r) => `
-                <tr class="${r.meta.ours ? "ours" : ""}">
-                  <td class="left">${r.meta.name}</td>
-                  <td class="left"><span class="lang-tag">${r.meta.lang}</span></td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${r.lossless.toFixed(2)}×</td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${r.lossy ? `${r.lossy.toFixed(2)}×` : "–"}</td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${r.small.toFixed(2)}×</td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${r.slow.toFixed(2)}×</td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${fmtKB(r.size)}</td>
-                  <td class="num${r.meta.ours ? " best" : ""}">${r.mem.toFixed(2)}×</td>
+    const table = `
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr><th class="left">Decoder</th><th class="left">Lang</th><th>Lossless</th><th>Lossy</th><th>Quarter</th><th>Slow cores</th><th>Download</th><th>Memory</th></tr>
+          </thead>
+          <tbody>
+            ${wasmNames.map((n) => {
+              const ours = !!DECODER_META[n].ours;
+              const ly = computeRatio(wasm.blood.ms, wasm[n].ms, lossyIds);
+              return `
+                <tr class="${ours ? "ours" : ""}">
+                  <td class="left">${DECODER_META[n].name}</td>
+                  <td class="left mono">${DECODER_META[n].lang}</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(wasm.blood.ms, wasm[n].ms, losslessIds).toFixed(2)}x</td>
+                  <td class="num${ours ? " best" : ""}">${ly ? `${ly.toFixed(2)}x` : "-"}</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(wasm.blood.ms, wasm[n].ms, smallIds).toFixed(2)}x</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(wasm.blood.slow, wasm[n].slow, slowIds).toFixed(2)}x</td>
+                  <td class="num${ours ? " best" : ""}">${fmtKB(wasm[n].size.brotli)}</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(wasm.blood.used, wasm[n].used, fullIds).toFixed(2)}x</td>
                 </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
       </div>
     `;
-    container.innerHTML = `<div class="bench-panel">${renderBarChart(m.label, m.sub, chartRows, m.fmt, pills)}${tableHtml}</div>`;
-    for (const b of container.querySelectorAll("[data-wasm-metric]")) {
+    out.innerHTML = `<div class="bench-stack"><div><div class="metric-row">${pills}</div>${bars}</div>${table}</div>`;
+    for (const b of out.querySelectorAll("[data-wasm-metric]")) {
       b.addEventListener("click", () => { activeWasmMetric = b.dataset.wasmMetric; renderBenchmarks(); });
     }
   } else if (activeBenchTab === "memory") {
-    const mgRows = wasmNames.map((n) => ({
-      label: DECODER_META[n].short,
-      lang: DECODER_META[n].lang,
-      ours: !!DECODER_META[n].ours,
-      value: wasm[n].used.MG1 / 1048576,
-    }));
-    const k4Rows = wasmNames.map((n) => ({
-      label: DECODER_META[n].short,
-      lang: DECODER_META[n].lang,
-      ours: !!DECODER_META[n].ours,
-      value: wasm[n].used["4K"] / 1048576,
-    }));
-    const memTable = `
-      <div class="table-card">
-        <div class="chart-head"><h3>WebAssembly Memory Used (MB) per Frame</h3><span class="tiny-note">16 KB pages holding data after one decode</span></div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr><th class="left">Decoder</th>${fullIds.map((f) => `<th>${f}</th>`).join("")}</tr>
-            </thead>
-            <tbody>
-              ${wasmNames.map((n) => `
-                <tr class="${DECODER_META[n].ours ? "ours" : ""}">
-                  <td class="left">${DECODER_META[n].short}</td>
-                  ${fullIds.map((f) => `<td class="num${DECODER_META[n].ours ? " best" : ""}">${fmtMB(wasm[n].used[f])}</td>`).join("")}
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
+    const mg = renderBars(wasmNames.map((n) => ({ label: DECODER_META[n].short, lang: DECODER_META[n].lang, ours: !!DECODER_META[n].ours, value: wasm[n].used.MG1 / 1048576 })), (v) => `${v.toFixed(1)} MB`);
+    const k4 = renderBars(wasmNames.map((n) => ({ label: DECODER_META[n].short, lang: DECODER_META[n].lang, ours: !!DECODER_META[n].ours, value: wasm[n].used["4K"] / 1048576 })), (v) => `${v.toFixed(1)} MB`);
+    const table = `
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th class="left">Wasm memory used (MB)</th>${fullIds.map((f) => `<th>${f}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${wasmNames.map((n) => `
+              <tr class="${DECODER_META[n].ours ? "ours" : ""}">
+                <td class="left">${DECODER_META[n].short}</td>
+                ${fullIds.map((f) => `<td class="num${DECODER_META[n].ours ? " best" : ""}">${fmtMB(wasm[n].used[f])}</td>`).join("")}
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
       </div>
     `;
-    container.innerHTML = `
-      <div class="bench-panel">
-        <div class="mem-highlights">
-          ${renderBarChart("MG1 Mammogram (3064×4774, 12.9 MB coded)", "WebAssembly RAM used (MB) — lower is better", mgRows, (v) => `${v.toFixed(1)} MB`)}
-          ${renderBarChart("4K RGB 12-bit (3840×2160, 20 MB coded)", "WebAssembly RAM used (MB) — lower is better", k4Rows, (v) => `${v.toFixed(1)} MB`)}
+    out.innerHTML = `
+      <div class="bench-stack">
+        <div class="two-charts">
+          <div><h3>MG1 mammogram (3064x4774, 12.9 MB coded)</h3>${mg}</div>
+          <div><h3>4K 12-bit RGB (3840x2160, 20 MB coded)</h3>${k4}</div>
         </div>
-        ${memTable}
+        ${table}
       </div>
     `;
   } else if (activeBenchTab === "native") {
     const metrics = [
-      { id: "lossless", label: "Lossless speed", sub: "Native ARM64 (Apple M2) geometric mean multiple", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(native.blood.ms, native[n].ms, losslessIds) },
-      { id: "lossy", label: "Lossy 9/7 speed", sub: "Native ARM64 (Apple M2) geometric mean multiple", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(native.blood.ms, native[n].ms, lossyIds) },
-      { id: "peak", label: "Peak RSS added", sub: "Memory added by one decode (excluding input & output image)", fmt: (v) => `${v.toFixed(2)}×`, fn: (n) => computeRatio(native.blood.peak, native[n].peak, fullIds) },
+      { id: "lossless", label: "Lossless", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(native.blood.ms, native[n].ms, losslessIds) },
+      { id: "lossy", label: "Lossy 9/7", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(native.blood.ms, native[n].ms, lossyIds) },
+      { id: "peak", label: "Peak memory", fmt: (v) => `${v.toFixed(2)}x`, fn: (n) => computeRatio(native.blood.peak, native[n].peak, fullIds) },
     ];
     const m = metrics.find((x) => x.id === activeNativeMetric) || metrics[0];
-    const pills = metrics.map((x) => `<button type="button" class="metric-pill${x.id === m.id ? " active" : ""}" data-native-metric="${x.id}">${x.label}</button>`).join("");
-    const chartRows = nativeNames.map((n) => ({
-      label: DECODER_META[n].name,
-      lang: DECODER_META[n].lang,
-      ours: !!DECODER_META[n].ours,
-      value: m.fn(n),
-    }));
-    const natTable = `
-      <div class="table-card">
-        <div class="chart-head"><h3>Native ARM64 (Apple M2) — Summary &amp; Frame Times (ms)</h3><span class="tiny-note">Same Blood source as Wasm</span></div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th class="left">Decoder</th>
-                <th class="left">Lang</th>
-                <th>Lossless ×</th>
-                <th>Lossy ×</th>
-                <th>Peak RAM ×</th>
-                <th>CT1</th>
-                <th>RG3</th>
-                <th>MG1</th>
-                <th>4K</th>
-                <th>RG3 lossy</th>
-                <th>4K lossy</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${nativeNames.map((n) => {
-                const ll = computeRatio(native.blood.ms, native[n].ms, losslessIds);
-                const ly = computeRatio(native.blood.ms, native[n].ms, lossyIds);
-                const pk = computeRatio(native.blood.peak, native[n].peak, fullIds);
-                const ours = !!DECODER_META[n].ours;
-                return `
-                  <tr class="${ours ? "ours" : ""}">
-                    <td class="left">${DECODER_META[n].short}</td>
-                    <td class="left"><span class="lang-tag">${DECODER_META[n].lang}</span></td>
-                    <td class="num${ours ? " best" : ""}">${ll.toFixed(2)}×</td>
-                    <td class="num${ours ? " best" : ""}">${ly ? `${ly.toFixed(2)}×` : "–"}</td>
-                    <td class="num${ours ? " best" : ""}">${pk.toFixed(2)}×</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.CT1)}</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.RG3)}</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.MG1)}</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms["4K"])}</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms["RG3 lossy"])}</td>
-                    <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms["4K lossy"])}</td>
-                  </tr>
-                `;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
+    const pills = metrics.map((x) => `<button type="button" class="metric-btn${x.id === m.id ? " active" : ""}" data-native-metric="${x.id}">${x.label}</button>`).join("");
+    const bars = renderBars(nativeNames.map((n) => ({ label: DECODER_META[n].name, lang: DECODER_META[n].lang, ours: !!DECODER_META[n].ours, value: m.fn(n) })), m.fmt);
+    const table = `
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr><th class="left">Decoder</th><th class="left">Lang</th><th>Lossless</th><th>Lossy</th><th>Memory</th><th>CT1 ms</th><th>RG3 ms</th><th>MG1 ms</th><th>4K ms</th><th>4K lossy</th></tr>
+          </thead>
+          <tbody>
+            ${nativeNames.map((n) => {
+              const ours = !!DECODER_META[n].ours;
+              const ly = computeRatio(native.blood.ms, native[n].ms, lossyIds);
+              return `
+                <tr class="${ours ? "ours" : ""}">
+                  <td class="left">${DECODER_META[n].short}</td>
+                  <td class="left mono">${DECODER_META[n].lang}</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(native.blood.ms, native[n].ms, losslessIds).toFixed(2)}x</td>
+                  <td class="num${ours ? " best" : ""}">${ly ? `${ly.toFixed(2)}x` : "-"}</td>
+                  <td class="num${ours ? " best" : ""}">${computeRatio(native.blood.peak, native[n].peak, fullIds).toFixed(2)}x</td>
+                  <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.CT1)}</td>
+                  <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.RG3)}</td>
+                  <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms.MG1)}</td>
+                  <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms["4K"])}</td>
+                  <td class="num${ours ? " best" : ""}">${fmtMs(native[n].ms["4K lossy"])}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
       </div>
     `;
-    container.innerHTML = `<div class="bench-panel">${renderBarChart(m.label, m.sub, chartRows, m.fmt, pills)}${natTable}</div>`;
-    for (const b of container.querySelectorAll("[data-native-metric]")) {
+    out.innerHTML = `<div class="bench-stack"><div><div class="metric-row">${pills}</div>${bars}</div>${table}</div>`;
+    for (const b of out.querySelectorAll("[data-native-metric]")) {
       b.addEventListener("click", () => { activeNativeMetric = b.dataset.nativeMetric; renderBenchmarks(); });
     }
   } else {
     const grids = [
-      { id: "wasm-ms", label: "Wasm (ms)", part: wasm, key: "ms", ids: fullIds, fmt: fmtMs },
-      { id: "wasm-small", label: "Wasm /4 (ms)", part: wasm, key: "ms", ids: smallIds, fmt: fmtMs },
-      { id: "wasm-slow", label: "Slow cores (ms)", part: wasm, key: "slow", ids: slowIds, fmt: fmtMs },
-      { id: "wasm-used", label: "Wasm used (MB)", part: wasm, key: "used", ids: fullIds, fmt: fmtMB },
-      { id: "wasm-res", label: "Wasm reserved (MB)", part: wasm, key: "reserved", ids: fullIds, fmt: fmtMB },
-      { id: "native-ms", label: "Native (ms)", part: native, key: "ms", ids: fullIds, fmt: fmtMs },
-      { id: "native-peak", label: "Native peak (MB)", part: native, key: "peak", ids: fullIds, fmt: fmtMB },
+      { id: "wasm-ms", label: "Wasm ms", part: wasm, key: "ms", ids: fullIds, fmt: fmtMs },
+      { id: "wasm-small", label: "Wasm /4 ms", part: wasm, key: "ms", ids: smallIds, fmt: fmtMs },
+      { id: "wasm-slow", label: "Slow cores ms", part: wasm, key: "slow", ids: slowIds, fmt: fmtMs },
+      { id: "wasm-used", label: "Wasm used MB", part: wasm, key: "used", ids: fullIds, fmt: fmtMB },
+      { id: "wasm-res", label: "Wasm reserved MB", part: wasm, key: "reserved", ids: fullIds, fmt: fmtMB },
+      { id: "native-ms", label: "Native ms", part: native, key: "ms", ids: fullIds, fmt: fmtMs },
+      { id: "native-peak", label: "Native peak MB", part: native, key: "peak", ids: fullIds, fmt: fmtMB },
     ];
     const g = grids.find((x) => x.id === activeFrameGrid) || grids[0];
-    const pills = grids.map((x) => `<button type="button" class="metric-pill${x.id === g.id ? " active" : ""}" data-grid="${x.id}">${x.label}</button>`).join("");
+    const pills = grids.map((x) => `<button type="button" class="metric-btn${x.id === g.id ? " active" : ""}" data-grid="${x.id}">${x.label}</button>`).join("");
     const names = Object.keys(g.part).filter((n) => g.ids.some((i) => g.part[n][g.key][i] !== undefined));
-    const bestPerCol = g.ids.map((id) => Math.min(...names.map((n) => g.part[n][g.key][id]).filter((v) => v !== undefined)));
-
-    container.innerHTML = `
-      <div class="bench-panel">
-        <div class="table-card">
-          <div class="chart-head">
-            <h3>Per-Frame Breakdown — ${g.label}</h3>
-            <div class="pill-bar">${pills}</div>
-          </div>
+    const bestCol = g.ids.map((id) => Math.min(...names.map((n) => g.part[n][g.key][id]).filter((v) => v !== undefined)));
+    out.innerHTML = `
+      <div class="bench-stack">
+        <div>
+          <div class="metric-row">${pills}</div>
           <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr><th class="left">Decoder</th>${g.ids.map((id) => `<th>${id}</th>`).join("")}</tr>
-              </thead>
+            <table class="data">
+              <thead><tr><th class="left">Decoder</th>${g.ids.map((id) => `<th>${id}</th>`).join("")}</tr></thead>
               <tbody>
                 ${names.map((n) => `
                   <tr class="${DECODER_META[n].ours ? "ours" : ""}">
                     <td class="left">${DECODER_META[n].short}</td>
                     ${g.ids.map((id, idx) => {
                       const v = g.part[n][g.key][id];
-                      const isBest = v !== undefined && g.fmt(v) === g.fmt(bestPerCol[idx]);
+                      const isBest = v !== undefined && g.fmt(v) === g.fmt(bestCol[idx]);
                       return `<td class="num${isBest ? " best" : ""}">${g.fmt(v)}</td>`;
                     }).join("")}
                   </tr>
@@ -837,52 +674,49 @@ function renderBenchmarks() {
             </table>
           </div>
         </div>
-        <div class="table-card">
-          <div class="chart-head"><h3>Benchmark Frame Specifications</h3></div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th class="left">Frame</th><th class="left">Dimensions</th><th class="left">Format</th><th>Coded size</th><th>Bits / sample</th></tr></thead>
-              <tbody>
-                ${frames.map((f) => `
-                  <tr>
-                    <td class="left"><strong>${f.id}</strong></td>
-                    <td class="left mono">${f.size}</td>
-                    <td class="left">${f.format}</td>
-                    <td class="num">${f.codedMB.toFixed(2)} MB</td>
-                    <td class="num">${f.bpp.toFixed(2)}</td>
-                  </tr>
-                `).join("")}
-              </tbody>
-            </table>
-          </div>
-        </div>
       </div>
     `;
-    for (const b of container.querySelectorAll("[data-grid]")) {
+    for (const b of out.querySelectorAll("[data-grid]")) {
       b.addEventListener("click", () => { activeFrameGrid = b.dataset.grid; renderBenchmarks(); });
     }
   }
 }
 
-// =========================================================================
-// Wire up UI interactions & boot
-// =========================================================================
+function updatePixelReadout(clientX, clientY) {
+  const canvas = $("main-canvas");
+  const lvl = state.levels.find((l) => l.reduce === state.activeReduce);
+  if (!lvl) return;
+  const rect = canvas.getBoundingClientRect();
+  if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return;
+  const x = Math.min(lvl.width - 1, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * lvl.width)));
+  const y = Math.min(lvl.height - 1, Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * lvl.height)));
+  const comps = lvl.frame.components;
+  const idx = (y * lvl.width + x) * comps;
+  if (comps === 1) $("hud-pixel").textContent = `(${x}, ${y}) = ${lvl.frame.pixels[idx]}`;
+  else if (comps === 3) $("hud-pixel").textContent = `(${x}, ${y}) = RGB(${lvl.frame.pixels[idx]}, ${lvl.frame.pixels[idx + 1]}, ${lvl.frame.pixels[idx + 2]})`;
+  else $("hud-pixel").textContent = `(${x}, ${y}) = [${Array.from({ length: comps }, (_, c) => lvl.frame.pixels[idx + c]).join(", ")}]`;
+}
+
 function setupInteractions() {
-  // Fit vs 1:1
   $("btn-fit").addEventListener("click", () => {
     state.fitMode = true;
     $("btn-fit").classList.add("active");
     $("btn-native").classList.remove("active");
     $("main-canvas").classList.add("fit");
+    syncStageCursor();
   });
   $("btn-native").addEventListener("click", () => {
     state.fitMode = false;
     $("btn-native").classList.add("active");
     $("btn-fit").classList.remove("active");
     $("main-canvas").classList.remove("fit");
+    syncStageCursor();
   });
 
-  // Window / Level controls
+  // Prevent touch scrolling while scrubbing range sliders on mobile browsers
+  for (const slider of [$("wl-window"), $("wl-level")]) {
+    slider.addEventListener("touchmove", (e) => { e.stopPropagation(); }, { passive: true });
+  }
   $("wl-window").addEventListener("input", (e) => {
     state.wl.window = Number(e.target.value);
     $("wl-window-val").textContent = String(state.wl.window);
@@ -911,59 +745,63 @@ function setupInteractions() {
     rerenderAllCanvases();
   });
 
-  // Canvas drag for interactive Window / Level (horizontal = window, vertical = level)
-  let dragging = null;
+  // Touch & pointer handling inside the canvas stage:
+  // preventDefault on touchstart/touchmove stops iOS Safari and Android Chrome from scrolling the page.
   const stage = $("canvas-stage");
+  const blockTouchScroll = (e) => { e.preventDefault(); };
+  stage.addEventListener("touchstart", blockTouchScroll, { passive: false });
+  stage.addEventListener("touchmove", blockTouchScroll, { passive: false });
+
+  let drag = null;
   stage.addEventListener("pointerdown", (e) => {
-    if (!state.fullInfo || state.fullInfo.components !== 1) return;
-    dragging = { x: e.clientX, y: e.clientY, w: state.wl.window, l: state.wl.level };
-    stage.setPointerCapture(e.pointerId);
-  });
-  stage.addEventListener("pointermove", (e) => {
-    if (dragging) {
-      const span = Math.max(100, state.wl.max - state.wl.min);
-      const scale = span / 320;
-      state.wl.window = Math.max(1, dragging.w + (e.clientX - dragging.x) * scale);
-      state.wl.level = dragging.l + (e.clientY - dragging.y) * scale;
-      syncWLControls();
-      rerenderAllCanvases();
+    if (drag !== null) return;
+    if (e.pointerType === "touch") e.preventDefault();
+    updatePixelReadout(e.clientX, e.clientY);
+    const isGray = !!(state.fullInfo && state.fullInfo.components === 1);
+    if (isGray) {
+      drag = { id: e.pointerId, mode: "wl", x: e.clientX, y: e.clientY, w: state.wl.window, l: state.wl.level };
+    } else if (!state.fitMode) {
+      drag = { id: e.pointerId, mode: "pan", x: e.clientX, y: e.clientY, sx: stage.scrollLeft, sy: stage.scrollTop };
+    } else {
       return;
     }
-    // Pixel hover readout
-    const canvas = $("main-canvas");
-    const lvl = state.levels.find((l) => l.reduce === state.activeReduce);
-    if (!lvl) return;
-    const rect = canvas.getBoundingClientRect();
-    if (e.clientX < rect.left || e.clientX >= rect.right || e.clientY < rect.top || e.clientY >= rect.bottom) return;
-    const x = Math.min(lvl.width - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * lvl.width)));
-    const y = Math.min(lvl.height - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * lvl.height)));
-    const comps = lvl.frame.components;
-    const idx = (y * lvl.width + x) * comps;
-    if (comps === 1) {
-      $("hud-pixel").textContent = `(${x}, ${y})  sample = ${lvl.frame.pixels[idx]}`;
-    } else if (comps === 3) {
-      $("hud-pixel").textContent = `(${x}, ${y})  RGB(${lvl.frame.pixels[idx]}, ${lvl.frame.pixels[idx + 1]}, ${lvl.frame.pixels[idx + 2]})`;
-    } else {
-      const vals = Array.from({ length: comps }, (_, c) => lvl.frame.pixels[idx + c]).join(", ");
-      $("hud-pixel").textContent = `(${x}, ${y})  [${vals}]`;
-    }
+    try { stage.setPointerCapture(e.pointerId); } catch {}
   });
-  const endDrag = () => { dragging = null; };
+  stage.addEventListener("pointermove", (e) => {
+    if (drag && e.pointerId === drag.id) {
+      if (e.pointerType === "touch") e.preventDefault();
+      if (drag.mode === "wl") {
+        const span = Math.max(100, state.wl.max - state.wl.min);
+        const scale = span / 320;
+        state.wl.window = Math.max(1, drag.w + (e.clientX - drag.x) * scale);
+        state.wl.level = drag.l + (e.clientY - drag.y) * scale;
+        syncWLControls();
+        rerenderAllCanvases();
+      } else if (drag.mode === "pan") {
+        stage.scrollLeft = drag.sx - (e.clientX - drag.x);
+        stage.scrollTop = drag.sy - (e.clientY - drag.y);
+      }
+      return;
+    }
+    updatePixelReadout(e.clientX, e.clientY);
+  });
+  const endDrag = (e) => {
+    if (drag && e.pointerId === drag.id) {
+      try { stage.releasePointerCapture(e.pointerId); } catch {}
+      drag = null;
+    }
+  };
   stage.addEventListener("pointerup", endDrag);
   stage.addEventListener("pointercancel", endDrag);
 
-  // Actions
   $("btn-progressive").addEventListener("click", runProgressiveSimulation);
   $("btn-bench").addEventListener("click", runLiveBenchmark);
 
-  // File picker & drag-and-drop
   const handleFiles = async (files) => {
     const file = files && files[0];
     if (!file) return;
-    state.activeSampleId = null;
     for (const btn of $("sample-list").querySelectorAll(".sample-btn")) btn.classList.remove("active");
-    const buf = new Uint8Array(await file.arrayBuffer());
-    loadCodestream(buf, file.name);
+    loadCodestream(new Uint8Array(await file.arrayBuffer()), file.name);
   };
   $("file-input").addEventListener("change", (e) => { handleFiles(e.target.files); e.target.value = ""; });
 
@@ -981,7 +819,6 @@ function setupInteractions() {
     handleFiles(e.dataTransfer.files);
   });
 
-  // Benchmark tabs
   for (const tab of $("bench-tabs").querySelectorAll(".tab")) {
     tab.addEventListener("click", () => {
       activeBenchTab = tab.dataset.tab;
@@ -998,7 +835,6 @@ function setupInteractions() {
 async function boot() {
   setupInteractions();
 
-  // Load benchmarks in parallel with Wasm + sample manifest
   const benchPromise = fetch("benchmarks.json").then((r) => r.json()).then((d) => {
     benchData = d;
     renderBenchmarks();
@@ -1009,15 +845,12 @@ async function boot() {
   const t0 = performance.now();
   try {
     state.decoder = await createDecoder(fetch("htj2k.wasm"));
-    const loadMs = (performance.now() - t0).toFixed(1);
-    const pill = $("wasm-status");
-    pill.textContent = `Wasm SIMD ready · loaded in ${loadMs} ms`;
-    pill.classList.add("ready");
+    $("wasm-status").textContent = `wasm ready (${(performance.now() - t0).toFixed(0)} ms)`;
   } catch (e) {
-    const pill = $("wasm-status");
-    pill.textContent = "WebAssembly SIMD required";
-    pill.classList.add("error");
-    showError(`Failed to initialize htj2k.wasm (${e.message}). Requires a browser with WebAssembly SIMD (Chrome 91+, Firefox 89+, Safari 16.4+).`);
+    const el = $("wasm-status");
+    el.textContent = "wasm SIMD required";
+    el.classList.add("error");
+    showError(`Failed to initialize htj2k.wasm (${e.message}). Requires WebAssembly SIMD (Chrome 91+, Firefox 89+, Safari 16.4+).`);
     return;
   }
 
@@ -1032,7 +865,7 @@ async function boot() {
       btn.className = "sample-btn";
       btn.dataset.id = s.id;
       btn.title = s.note;
-      btn.innerHTML = `<span>${s.label}</span><span class="s-size">${fmtBytes(s.bytes)}</span>`;
+      btn.innerHTML = `${s.label}<span class="s-size">${fmtBytes(s.bytes)}</span>`;
       btn.addEventListener("click", () => selectSample(s));
       list.appendChild(btn);
     }
