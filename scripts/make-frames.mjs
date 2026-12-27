@@ -1,4 +1,4 @@
-// Packs small frames and what OpenJPH makes of them into testdata/frames.bin, for `blood test`: the held-out ones, and some of
+// Packs small frames and what OpenJPH makes of them into htj2k/testdata/frames.bin, for `blood test`: the held-out ones, and some of
 // scripts/fuzz-frames.mjs, chosen to have every kind of content and of layout among them. Some more are drawn so that one rule
 // of the decoder decides whether they come out right.
 // OpenJPH never writes three kinds of packet that the standard allows, so those are made here.
@@ -149,4 +149,4 @@ for (const [name, bytes] of frames) {
   words.forEach((v, i) => head.writeUInt32LE(v, 4 * i));
   parts.push(head, pad(bytes), ...images.map((i) => pad(i, 4)));
 }
-writeFileSync("testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames`); if (process.env.LIST) console.log(frames.map(([name, b]) => `${name}: ${b.length} bytes`).join("\n"));
+writeFileSync("htj2k/testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames`); if (process.env.LIST) console.log(frames.map(([name, b]) => `${name}: ${b.length} bytes`).join("\n"));

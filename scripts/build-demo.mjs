@@ -27,7 +27,7 @@ const FRAMES_META = [
 mkdirSync("docs/samples", { recursive: true });
 copyFileSync("build/dist/htj2k.wasm", "docs/htj2k.wasm");
 copyFileSync("web/htj2k.mjs", "docs/htj2k.mjs");
-copyFileSync("NOTICE", "docs/NOTICE");
+copyFileSync("htj2k/NOTICE", "docs/NOTICE");
 writeFileSync("docs/.nojekyll", "");
 
 const manifest = [];

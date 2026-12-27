@@ -10,7 +10,7 @@ scripts/build-wasm.sh
 bench/delivery/setup.sh
 ```
 
-This needs Chrome, Node, Python 3, OpenSSL, and what the [main README](../../README.md#running-it) says about `.tools`: OpenJPH's encoder and the test
+This needs Chrome, Node, Python 3, OpenSSL, and what the [main README](../../htj2k/README.md#running-it) says about `.tools`: OpenJPH's encoder and the test
 images. It fetches 230 MB of public images, and packages at fixed versions, and checks that the images are the ones of the research. Everything goes into
 `build/delivery` (390 MB), which git ignores and which you can delete at any time.
 

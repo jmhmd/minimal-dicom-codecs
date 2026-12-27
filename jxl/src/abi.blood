@@ -1,0 +1,17 @@
+namespace jxl
+
+@export("jb_decoder_size")
+pub fn abi_decoder_size() -> u32 { std.mem.size_of<Decoder>().to_u32() }
+
+@inline(never)
+priv fn code(e: JxlError) -> u32 { match e { JxlError.Damaged => 1u32, JxlError.Unsupported => 2u32, JxlError.Room => 3u32, JxlError.Short => 4u32 } }
+
+@export("jb_frame_info")
+pub fn abi_frame_info(mut f: Decoder, data: [u8], reduce: u32, mut info: [u32]) -> u32 {
+    try { frame_info(mut f, data, reduce.to_u64(), mut info)?; 0u32 } catch { e => code(e) }
+}
+
+@export("jb_frame")
+pub fn abi_frame(mut f: Decoder, data: [u8], mut scratch: [i16], mut out: [u8]) -> u32 {
+    try { decode_frame(mut f, data, mut scratch, mut out)?; 0u32 } catch { e => code(e) }
+}

@@ -1,0 +1,249 @@
+// Everything in front of the coded picture. A field that no transcoded JPEG file sets is refused at once, which keeps the rest of the decoder free of
+// it.
+namespace jxl
+
+priv const SECTIONS: u64 = 8192
+priv const MAX_PASSES: u64 = 4
+/// Keeps the memory for one frame well below the 4 GB that WebAssembly can address.
+priv const MAX_SAMPLES: u64 = 0x8000000
+
+@repr(C)
+priv struct Header {
+    w: u64
+    h: u64
+    /// As in EXIF. Turning the picture is up to the caller.
+    orientation: u64
+    grey: u64
+    /// 1 for YCbCr, 0 for RGB.
+    ycc: u64
+    smooth: u64
+    /// 1 if colour has half the width, and the same for the height.
+    half_w: u64
+    half_h: u64
+    /// Blocks of brightness, with those that only fill up the last ones of subsampled colour.
+    across: u64
+    down: u64
+    /// Groups of 32 x 32 blocks, and of 256 x 256.
+    groups: u64
+    groups_across: u64
+    areas: u64
+    areas_across: u64
+    passes: u64
+    /// How many passes it takes for the full size, a half, a quarter and an eighth.
+    needs: [u8; 4]
+    /// Where the data of each section starts, and their lengths. A small picture has a single one.
+    count: u64
+    from: [u32; 8193]
+    size: [u32; 8193]
+    order: [u16; 8192]
+}
+
+priv fn read_extent(d: [u8], mut b: Bits) -> (u64, u64) {
+    let small = flag(d, mut b)
+    let h = extent(d, mut b, small)
+    let w = match bits(d, mut b, 3) { 0 => extent(d, mut b, small), 1 => h, 2 => h * 12 / 10, 3 => h * 4 / 3, 4 => h * 3 / 2, 5 => h * 16 / 9, 6 => h * 5 / 4, _ => h * 2 }
+    (w, h)
+}
+priv fn extent(d: [u8], mut b: Bits, small: bool) -> u64 { if small { 8 * bits(d, mut b, 5) + 8 } else { pick(d, mut b, [9, 13, 18, 30], [1, 1, 1, 1]) } }
+
+priv fn skip_extensions(d: [u8], mut b: Bits) fails { JxlError } { if long_number(d, mut b) != 0 { fail .Unsupported } }
+
+priv fn skip_points(d: [u8], mut b: Bits, n: u64) { for _i in 0u64..2 * n { pick(d, mut b, [19, 19, 20, 21], [0, 524288, 1048576, 2097152]) } }
+
+/// Returns whether a profile follows.
+priv fn read_colours(d: [u8], mut b: Bits, mut h: Header) -> bool fails { JxlError } {
+    if flag(d, mut b) { return false }
+    let profile = flag(d, mut b)
+    h.grey = enumerated(d, mut b)
+    if h.grey > 1 { fail .Unsupported }
+    if profile { return true }
+    if enumerated(d, mut b) == 2 { skip_points(d, mut b, 1) }
+    if h.grey == 0 && enumerated(d, mut b) == 2 { skip_points(d, mut b, 3) }
+    if flag(d, mut b) { bits(d, mut b, 24) } else { enumerated(d, mut b) }
+    enumerated(d, mut b)
+    false
+}
+
+/// A profile is compressed with its own code. Nothing says where it ends, so it has to be decoded.
+priv fn skip_profile(d: [u8], mut b: Bits, mut t: Tables) fails { JxlError } {
+    let n = long_number(d, mut b)
+    if n > WINDOW { fail .Unsupported }
+    let maps = CODE_MAPS + 8200
+    let c = read_code(d, mut b, mut t, 41, maps)?
+    let r = start(d, mut b, c, 0)
+    let (a, z): (u64, u64) = (0, 0)
+    for i in 0u64..n {
+        let k = if i <= 128 { 0u64 } else { 1 + last_byte(a) + 8 * byte_before(z) }
+        z = a
+        a = number(d, mut t, c, t.maps[maps + k].to_u64(), mut r).to_u64() & 255
+        if r.at > 8 * d.len() { fail .Short }
+    }
+    finish(d, mut b, c, r)?
+    aligned(mut b)
+    t.used = 0
+}
+priv fn letter(v: u64) -> bool { (v >= 97 && v <= 122) || (v >= 65 && v <= 90) }
+priv fn figure(v: u64) -> bool { (v >= 48 && v <= 57) || v == 46 || v == 44 }
+priv fn last_byte(v: u64) -> u64 { if letter(v) { 0 } else if figure(v) { 1 } else if v < 2 { 2 + v } else if v < 16 { 4 } else if v == 255 { 6 } else if v > 240 { 5 } else { 7 } }
+priv fn byte_before(v: u64) -> u64 { if letter(v) { 0 } else if figure(v) { 1 } else if v < 16 { 2 } else if v > 240 { 3 } else { 4 } }
+
+/// Up to the coded sections.
+@overflow(wrap)
+priv fn read_header(d: [u8], mut b: Bits, mut t: Tables, mut h: Header) fails { JxlError } {
+    if d.len() < 8 { fail .Short }
+    if bits(d, mut b, 16) != 0x0aff { fail .Damaged }
+    let (w, height) = read_extent(d, mut b)
+    if w * height > MAX_SAMPLES / 3 || w > 65535 || height > 65535 { fail .Unsupported }
+    h.w = w
+    h.h = height
+    h.grey = 0
+    h.orientation = 1
+    let profile = false
+    if !flag(d, mut b) {
+        let more = flag(d, mut b)
+        if more {
+            h.orientation = 1 + bits(d, mut b, 3)
+            if flag(d, mut b) { read_extent(d, mut b) }
+            // A preview, or an animation
+            if flag(d, mut b) || flag(d, mut b) { fail .Unsupported }
+        }
+        // 8 bits, no other channels, and not XYB
+        if flag(d, mut b) || pick(d, mut b, [0, 0, 0, 6], [8, 10, 12, 1]) != 8 { fail .Unsupported }
+        flag(d, mut b)
+        if pick(d, mut b, [0, 0, 4, 12], [0, 1, 2, 1]) != 0 || flag(d, mut b) { fail .Unsupported }
+        profile = read_colours(d, mut b, mut h)?
+        if more && !flag(d, mut b) { bits(d, mut b, 16 + 16 + 1 + 16) }
+        skip_extensions(d, mut b)?
+    } else {
+        fail .Unsupported
+    }
+    if !flag(d, mut b) {
+        let given = bits(d, mut b, 3)
+        for _i in 0u64..(given & 1) * 15 + (given >> 1 & 1) * 55 + (given >> 2) * 210 { bits(d, mut b, 16) }
+    }
+    if profile { skip_profile(d, mut b, mut t)? }
+    aligned(mut b)
+    read_frame(d, mut b, mut h)?
+    lay_out(mut h)
+    read_sections(d, mut b, mut t, mut h)?
+}
+
+priv fn read_frame(d: [u8], mut b: Bits, mut h: Header) fails { JxlError } {
+    // The defaults are for XYB. Then come the kind of frame, and whether it has no transform.
+    if flag(d, mut b) || bits(d, mut b, 3) != 0 { fail .Unsupported }
+    let flags = long_number(d, mut b)
+    if flags & ~128u64 != 0 { fail .Unsupported }
+    h.smooth = if flags == 0 { 1 } else { 0 }
+    h.ycc = bits(d, mut b, 1)
+    h.half_w = 0
+    h.half_h = 0
+    if h.ycc != 0 {
+        // How many samples each component has in a block of the coarsest one: 1 x 1, 2 x 2, 2 x 1 or 1 x 2.
+        let (first, brightness, second) = (bits(d, mut b, 2), bits(d, mut b, 2), bits(d, mut b, 2))
+        if first != second || (first != 0 && first != brightness) { fail .Unsupported }
+        if first == 0 {
+            h.half_w = if brightness == 1 || brightness == 2 { 1 } else { 0 }
+            h.half_h = if brightness == 1 || brightness == 3 { 1 } else { 0 }
+        }
+        if h.smooth != 0 && h.half_w + h.half_h != 0 { fail .Unsupported }
+    }
+    if bits(d, mut b, 2) != 0 { fail .Unsupported }
+    let n = pick(d, mut b, [0, 0, 0, 3], [1, 2, 3, 4])
+    if n > MAX_PASSES { fail .Unsupported }
+    h.passes = n
+    for r in 0u64..3 { h.needs[r] = n.to_u8() }
+    h.needs[3] = 0
+    if n > 1 {
+        let marks = pick(d, mut b, [0, 0, 0, 1], [0, 1, 2, 3])
+        if marks >= n { fail .Damaged }
+        // Passes that hold the upper bits of coefficients only
+        if bits(d, mut b, 2 * (n - 1)) != 0 { fail .Unsupported }
+        let downs: [u64; 4] = [0; 4]
+        for i in 0u64..marks { downs[i] = bits(d, mut b, 2) }
+        for i in 0u64..marks {
+            let after = 1 + pick(d, mut b, [0, 0, 0, 3], [0, 1, 2, 0])
+            if after > n { fail .Damaged }
+            for r in downs[i]..3 { h.needs[r] = std.num.min(h.needs[r].to_u64(), after).to_u8() }
+        }
+    }
+    // A part of the picture only, blending, or not the last frame
+    if flag(d, mut b) || bits(d, mut b, 2) != 0 || !flag(d, mut b) { fail .Unsupported }
+    for _i in 0u64..pick(d, mut b, [0, 4, 5, 10], [0, 0, 16, 48]) { bits(d, mut b, 8) }
+    // Two filters, on by default
+    if flag(d, mut b) || flag(d, mut b) || bits(d, mut b, 2) != 0 { fail .Unsupported }
+    skip_extensions(d, mut b)?
+    skip_extensions(d, mut b)?
+}
+
+@overflow(wrap)
+priv fn lay_out(mut h: Header) {
+    h.across = ((h.w + (8 << h.half_w) - 1) >> (3 + h.half_w)) << h.half_w
+    h.down = ((h.h + (8 << h.half_h) - 1) >> (3 + h.half_h)) << h.half_h
+    h.groups_across = (h.w + 255) / 256
+    h.groups = h.groups_across * ((h.h + 255) / 256)
+    h.areas_across = (h.across + 255) / 256
+    h.areas = h.areas_across * ((h.down + 255) / 256)
+    h.count = if h.groups * h.passes == 1 { 1 } else { 2 + h.areas + h.groups * h.passes }
+}
+
+@overflow(wrap)
+priv fn read_sections(d: [u8], mut b: Bits, mut t: Tables, mut h: Header) fails { JxlError } {
+    if h.count > SECTIONS { fail .Unsupported }
+    let sorted = flag(d, mut b)
+    if sorted {
+        let maps = CODE_MAPS + 8200
+        let c = read_code(d, mut b, mut t, 8, maps)?
+        let r = start(d, mut b, c, 0)
+        read_order(d, mut t, c, maps, mut r, 0, mut h.order[0..h.count])
+        finish(d, mut b, c, r)?
+        t.used = 0
+    }
+    aligned(mut b)
+    let at: u64 = 0
+    for i in 0u64..h.count {
+        let n = pick(d, mut b, [10, 14, 22, 30], [0, 1024, 17408, 4211712])
+        h.from[i] = at.to_u32()
+        h.size[i] = n.to_u32()
+        at += n
+        if at > 0xfffffff { fail .Unsupported }
+    }
+    aligned(mut b)
+    if b.at > 8 * d.len() { fail .Short }
+    let base = (b.at / 8).to_u32()
+    if sorted {
+        for i in 0u64..h.count {
+            t.window[i] = h.from[i]
+            t.window[SECTIONS + i] = h.size[i]
+        }
+        for i in 0u64..h.count {
+            let k = h.order[i].to_u64()
+            h.from[i] = t.window[k]
+            h.size[i] = t.window[SECTIONS + k]
+        }
+    }
+    for i in 0u64..h.count { h.from[i] += base }
+}
+
+/// A permutation, of which the first `skip` stay where they are. Each number says which of those that are left comes next.
+@overflow(wrap)
+priv fn read_order(d: [u8], mut t: Tables, c: Code, maps: u64, mut r: Reader, skip: u64, mut order: [u16]) {
+    let n = order.len()
+    for i in 0u64..n { order[i] = i.to_u16() }
+    let end = number(d, mut t, c, t.maps[maps + std.num.min(magnitude(n), 7)].to_u64(), mut r).to_u64() + skip
+    if end > n { r.state = BROKEN }
+    let last: u64 = 0
+    for i in skip..std.num.min(end, n) {
+        last = number(d, mut t, c, t.maps[maps + std.num.min(magnitude(last), 7)].to_u64(), mut r).to_u64()
+        if last >= n - i {
+            r.state = BROKEN
+            return
+        }
+        let (v, k) = (order[i + last], i + last)
+        while k > i {
+            order[k] = order[k - 1]
+            k -= 1
+        }
+        order[i] = v
+    }
+}
+priv fn magnitude(v: u64) -> u64 { if v == 0 { 0 } else { log2_floor(v) + 1 } }

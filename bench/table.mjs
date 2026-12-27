@@ -1,4 +1,4 @@
-// Turns the runs in bench/results.json into BENCHMARKS.md. See compare.mjs.
+// Turns the runs in bench/results.json into htj2k/BENCHMARKS.md. See compare.mjs.
 // `head` and `row` make lines of a table, `bold` marks the smallest value of each column.
 const LABELS = {
   blood: ["**this decoder**", "Blood"], openjph: ["[OpenJPH](https://github.com/aous72/OpenJPH) 0.33.0", "C++"], "openjph-own": ["OpenJPH 0.33.0, module in its repository", "C++"],

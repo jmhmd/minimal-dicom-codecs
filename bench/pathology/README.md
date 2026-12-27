@@ -13,7 +13,7 @@ bench/pathology/setup.sh
 ```
 
 This needs Chrome, Node, Python 3, a C++ compiler, OpenSSL, `jpegtran` from libjpeg-turbo, and OpenJPH's encoder in `.tools`, as the
-[main README](../../README.md#running-it) says. It fetches packages at fixed versions, builds Google's jpegli and OpenHTJ2K's converter, and fetches the index
+[main README](../../htj2k/README.md#running-it) says. It fetches packages at fixed versions, builds Google's jpegli and OpenHTJ2K's converter, and fetches the index
 of the NCI Imaging Data Commons. Everything goes into `build/pathology` (about 1.3 GB after all tests), which git ignores and which you can delete at any
 time. Only the certificate of the test server is in `build/delivery`.
 

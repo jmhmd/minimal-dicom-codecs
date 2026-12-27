@@ -1,4 +1,4 @@
-"""Picks a few blocks from every corpus file into testdata/blocks.cb, for `blood test`.
+"""Picks a few blocks from every corpus file into htj2k/testdata/blocks.cb, for `blood test`.
 Prefers variety: one block per (pass count, size, small or large exponents) and file."""
 import glob, struct, sys
 # The only corpus blocks that notice when the MEL reader ignores the byte it shares with the VLC data, when a reader's place wraps around at
@@ -19,4 +19,4 @@ for path in sorted(glob.glob("corpus/raw/*.cb") + glob.glob("corpus/heldout/*.cb
         if key not in seen and w * h <= 1200 or taken == 0 and at + size == len(data) or key not in seen and taken == 0:
             seen.add(key); out += data[at:at + size]; taken += 1
         at += size
-open("testdata/blocks.cb", "wb").write(out); print(len(out), "bytes")
+open("htj2k/testdata/blocks.cb", "wb").write(out); print(len(out), "bytes")

@@ -104,7 +104,7 @@ Time until the wanted CT slice was shown at each size:
 
 - **Why:** the upgrade costs another round trip. Sending both range requests at once should avoid that too (not tested).
 - **How:** read the response in pieces, call `breakpoints` with what has arrived, and `decode` with `reduce` when another size is complete. Both are in
-  `web/htj2k.mjs`; the [README](README.md#using-it) has an example.
+  `web/htj2k.mjs`; the [README](htj2k/README.md#using-it) has an example.
 - **Stored byte offsets** are mostly redundant. If the encoder writes a tile-part for each size and their lengths into the header (the TLM marker), the
   decoder knows all offsets after 168 bytes. Stored ones only help to ask for an exact range when stopping at a low resolution on purpose, as for
   thumbnails.

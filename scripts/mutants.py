@@ -1,5 +1,6 @@
 """Checks the tests: plants one bug at a time in a copy of the codec and expects `blood test` to fail.
   mutants.py DIR [PARTS PART...]    works in DIR; with PARTS, on every PARTSth bug from each PART on
+  mutants.py DIR jxl                the bugs for jxl/ instead of those for htj2k/
 Where a bug has a fourth word, it is in code that only runs in WebAssembly, so the copy is built to work that way."""
 import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile
 WASM = ("priv const NATIVE: bool = std.os.target() != .Wasm", "priv const NATIVE: bool = false")
@@ -213,14 +214,77 @@ MUTANTS = [  # file, or file.function, original text, planted bug
     ("frame", "    f.cur_l = f.count\n", ""),
     ("frame", "    f.pkt_i = 0\n    f.in_part_hdr = 0\n", "    f.in_part_hdr = 0\n"),
 ]
+JXL = [  # Only what small pictures can show. bench/jxl/check.cpp notices more, on larger ones.
+    # Numbers: codes, their tables, repetitions.
+    ("entropy", "        if to_front {\n", "        if false {\n"),
+    ("entropy", "before = if i > 0 { counts[i - 1].to_u64() } else { 0 }", "before = 0"),
+    ("entropy", "std.num.min(log, shift - less)", "log"),
+    ("entropy", "    let l: u64 = 9\n", "    let l: u64 = 10\n"),
+    ("entropy", "{ back - 119 }", "{ back - 120 }"),
+    ("entropy", "else { nearby(back, r.width) }", "else { back + 1 }"),
+    ("entropy", "    t.window[r.done & (WINDOW - 1)] = v\n    r.done += 1\n    v\n", "    r.done += 1\n    v\n"),
+    ("entropy", "(((top << n) | between) << lsb)", "((top << n) | between)"),
+    # Planes: predictors, trees.
+    ("modular", "if size_of(one) > size_of(m) { one }", "if size_of(one) >= size_of(m) { one }"),
+    ("modular", "if size_of(m) > size_of(ow) { m }", "if size_of(m) >= size_of(ow) { m }"),
+    ("modular", "if ((on ^ ow) | (on ^ onw)) > 0 { all }", "if true { all }"),
+    ("modular", "let ne = if y == 0 || last { n }", "let ne = if y == 0 { n }"),
+    ("modular", "let near_ne = if last { near_n } else", "let near_ne = if false { near_n } else"),
+    ("modular", "if (ab | ce) & 0xffffff00ffffff00 == 0 {", "if true {"),
+    ("modular", "context(near, north + west - corner)", "context(near, north)"),
+    ("modular", "std.num.clamp((node.split + 513).to_u64(), lo, hi)", "std.num.clamp((node.split + 512).to_u64(), lo, hi)"),
+    ("modular", "8 => west - last", "8 => west"),
+    ("modular", "let all = signed(((e >> 43) & 255).to_u32())", "let all: i32 = 0"),
+    # Coefficients: contexts, large ones, two streams at a time.
+    ("blocks", "(west + up + 1) >> 1", "(west + up) >> 1"),
+    ("blocks", "if first { 32u64 } else { up }", "up"),
+    ("blocks", "(if some > 4 { 0 } else { 1 })", "1"),
+    ("blocks", "(if e < 8 { e } else { 4 + e / 2 })", "(if e < 8 { e } else { 3 + e / 2 })"),
+    ("blocks", "if case >= 64 * f.filled[(16 * pass + kind) & 63].to_u64() { fill_pairs", "if false { fill_pairs"),
+    ("blocks", "| f.t.maps[TOKENS + (y & 127)]).to_u64() & HUGE) != 0 { break }", ").to_u64() & HUGE) != 0 { break }"),
+    ("blocks", "if (f.t.maps[TOKENS + (x & 127)].to_u64() & HUGE) != 0 { break }", ""),
+    ("blocks", "if u < 1024 { return put_large(mut f, l, u) }", "return put_large(mut f, l, u)"),
+    ("blocks", "(less / m.to_f32()).to_i32()", "0"),
+    ("blocks", "let own = (one[c] * 16384.0).to_i32()", "let own = (one[1] * 16384.0).to_i32()"),
+    ("blocks", "    if a.task == NEVER { a = b }\n", ""),
+    # Headers, sizes, and what is shown.
+    ("header", "for r in downs[i]..3 {", "for r in downs[i] + 1..3 {"),
+    ("header", "    if sorted {\n        for i", "    if false {\n        for i"),
+    ("header", "if first != second || (first != 0 && first != brightness) { fail .Unsupported }", ""),
+    ("header", "h.half_h = if brightness == 1 || brightness == 3 { 1 }", "h.half_h = if brightness == 1 { 1 }"),
+    ("frame", "{ 2 + h.areas + h.groups * h.needs[r].to_u64() }", "{ 1 + h.areas + h.groups * h.needs[r].to_u64() }"),
+    ("frame", "if h.count == 1 { 1 } else if r == 3", "if r == 3"),
+    ("frame", "let inside = smooth && y > 0 && y + 1 < h", "let inside = smooth && y > 0 && y + 2 < h"),
+    ("frame", "if f.h.ycc != 0 { 0.0 } else { 8192.0 }", "0.0"),
+    ("frame", "gap = std.simd.f32x8.max(gap, std.simd.f32x8.abs(off[c]))", "gap = std.simd.f32x8.max(gap, off[c])"),
+    ("frame", "{ SCALE4[row] * SCALE4[column] }", "{ 1.0 }"),
+    ("frame", "{ cover |= ANY | (if row >= 4 { TALL } else { 0 })", "{ cover |= ANY"),
+    ("frame", "if g + 1 == f.h.groups_across { 1 } else { 0 }", "1"),
+    ("frame", "{ std.num.min(near + 1, ch - 1) }", "{ near + 1 }"),
+    ("frame", "let above = far < kept", "let above = false"),
+    ("frame", "                    m[line - 1] = m[line]\n", ""),
+    ("frame", "                    m[line + cw] = m[line + cw - 1]\n", ""),
+    ("frame", "if v > f.limits[16 * c + i] { k += 1 }", "if v >= f.limits[16 * c + i] { k += 1 }"),
+    ("pixels", "* factor.to_i32() + 4096) >> 13", "* factor.to_i32()) >> 13"),
+    ("pixels", "join(mut v, t, a, a, c, high(c, t.t2), p, high(p, t.t1), r, r + high(r, t.t3))", "join(mut v, t, a, a, c, high(c, t.t2), p, high(p, t.t1), r, high(r, t.t3))"),
+]
 FIRST = {"wavelet": "wavelet matches", "lossy": "small frames", "frame": "small frames"} | dict.fromkeys(["decode", "bits", "tables", "refine"], "blocks from real")
 def plant(s, function, old, new):
     a = s.index(f"fn {function}(") if function else 0; b = s.index("\n}", a) if function else len(s)
     return s[:a] + s[a:b].replace(old, new) + s[b:] if s.count(old, a, b) == 1 else None
+def run_jxl(m):
+    name, old, new = m
+    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
+        for f in ("src", "testdata"): shutil.copytree(f"jxl/{f}", f"{d}/{f}")
+        shutil.copy("jxl/package.blood", d); p = f"{d}/src/{name}.blood"; s = plant(open(p).read(), "", old, new)
+        if s is None: return "STALE", m
+        open(p, "w").write(s)
+        r = subprocess.run("ulimit -s 65520; blood test --release -x", shell=True, cwd=d, capture_output=True, text=True, timeout=120)
+        return "DID NOT BUILD" if "refused=0" not in r.stdout + r.stderr else "caught" if r.returncode else "MISSED", m
 def run(m):
     where, old, new, *way = m; name, _, function = where.partition(".")
     with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
-        shutil.copytree("src", f"{d}/src"); shutil.copytree("testdata", f"{d}/testdata"); shutil.copy("package.blood", d)
+        shutil.copytree("htj2k/src", f"{d}/src"); shutil.copytree("htj2k/testdata", f"{d}/testdata"); shutil.copy("htj2k/package.blood", d)
         p = f"{d}/src/{name}.blood"; s = open(p).read()
         s = plant(s, function, old, new)
         if s is None: return "STALE", m
@@ -235,8 +299,10 @@ def run(m):
             if "refused=0" not in r.stdout + r.stderr: return "DID NOT BUILD", m
             if r.returncode: return "caught", m
         return "MISSED", m
-parts, *which = (int(a) for a in sys.argv[2:] or (1, 0))
-MUTANTS = [m for part in which for m in MUTANTS[part::parts]]
+if sys.argv[2:] == ["jxl"]: run, MUTANTS = run_jxl, JXL
+else:
+    parts, *which = (int(a) for a in sys.argv[2:] or (1, 0))
+    MUTANTS = [m for part in which for m in MUTANTS[part::parts]]
 with cf.ThreadPoolExecutor(int(os.environ.get("THREADS", 6))) as pool: results = list(pool.map(run, MUTANTS))
 for verdict, (name, old, new, *way) in results:
     if verdict != "caught": print(f"{verdict:14} {name}: {old.strip()[:90]!r} -> {new.strip()[:60]!r}", *way)

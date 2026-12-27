@@ -1,6 +1,6 @@
 // Public HTJ2K test suites, each judged by its own rules, with the module that ships and with the native library.
 //   conformance.mjs [-v]    -v: one line for each stream. scripts/fetch-suites.sh gets the suites.
-// A stream has to be refused as unsupported if it needs something that README.md does not promise, and must not be otherwise.
+// A stream has to be refused as unsupported if it needs something that htj2k/README.md does not promise, and must not be otherwise.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -255,7 +255,7 @@ async function main() {
       const b = load(stream), no = beyond(b), said = [], kept = {};
       for (const [build, decode] of Object.entries(BUILDS)) {
         const mine = (kept[build] = {}), image = (halvings, other = stream) => (mine[`${halvings} ${other}`] ??= decode(load(other), halvings)), first = image(0);
-        if (typeof first === "string") { if (first !== "unsupported") said.push(`${build}: ${first}`); else if (!no.length) said.push(`${build}: refused, but README.md promises all that it needs`); continue; }
+        if (typeof first === "string") { if (first !== "unsupported") said.push(`${build}: ${first}`); else if (!no.length) said.push(`${build}: refused, but htj2k/README.md promises all that it needs`); continue; }
         if (no.length) { said.push(`${build}: decoded in spite of ${no.join(", ")}`); continue; }
         // The same pixels need no second opinion.
         if (build === "native" && Object.entries(kept.wasm).every(([key, a]) => { const [halvings, other] = key.split(" "); return alike(a, image(+halvings, other)); })) continue;
@@ -269,7 +269,7 @@ async function main() {
       if (said.length) { bad++; console.log(`FAIL ${title}, ${stream}: ${said.join("; ")}`); } else if (verbose) console.log(`     ${stream}: ${no.length ? `refused: ${no.join(", ")}` : "ok"}`);
     }
     const refused = Object.entries(why).sort((a, b) => b[1] - a[1]).map(([n, k]) => `${n} ${k}`).join(", ");
-    console.log(`${bad ? "FAIL" : "ok  "} ${title}: ${decoded} of ${paths.size} decoded${refused ? `; the others have what README.md rules out: ${refused}` : ""}`);
+    console.log(`${bad ? "FAIL" : "ok  "} ${title}: ${decoded} of ${paths.size} decoded${refused ? `; the others have what htj2k/README.md rules out: ${refused}` : ""}`);
     total.streams += paths.size; total.decoded += decoded; total.single += single; total.bad += bad;
   }
   rmSync(dir, { recursive: true });

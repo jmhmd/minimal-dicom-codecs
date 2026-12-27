@@ -134,6 +134,8 @@ packed tiles of 256 and 512 pixels in Chrome.
 | `jxl-oxide-wasm` 0.12.6, gives PNG | 604 KB | 25 ms | 59 ms | 11 MB | none | |
 | `jxl-rs-polyfill` 0.2.0, gives PNG | 535 KB | 19 ms | 71 ms | 12 MB | none | |
 
+- **For decoding alone** this repo has had [a decoder of its own](jxl/README.md) since 2026-12-27: 30 KB, 1.3 to 2.0 times as fast as Cornerstone's in
+  WebAssembly, and with smaller sizes from the beginning of a file. Packing, and giving the JPEG back, still take the package.
 - **In Cloudflare's runtime** (`workerd`, on this machine) Cornerstone's package took 2.3 ms per tile to pack and 0.9 ms to give the JPEG back, with 53 MB of
   memory for both. 836 of 897 tiles came back byte for byte, and the other 61 with the workaround for unused tables above.
 - **Two traps there:** its loader reads `location`, which Workers lack, so set `globalThis.location` first. And import the `.wasm` file as a module and hand it

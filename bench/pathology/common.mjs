@@ -7,8 +7,11 @@ import { answer, Link, serve } from "../delivery/link.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), ROOT = join(HERE, "../..");
 const WORK = join(ROOT, "build/pathology");
-const DECODER = { "/htj2k.mjs": join(ROOT, "web/htj2k.mjs"), "/htj2k.wasm": join(ROOT, "build/dist/htj2k.wasm") };
-const FOLDERS = { npm: join(WORK, "npm/node_modules"), openhtj2k: join(ROOT, "build/rivals/ohtj2k-web/html") };
+const DECODER = {
+  "/htj2k.mjs": join(ROOT, "web/htj2k.mjs"), "/htj2k.wasm": join(ROOT, "build/dist/htj2k.wasm"), "/jxl.mjs": join(ROOT, "web/jxl.mjs"), "/jxl.wasm": join(ROOT, "build/dist/jxl.wasm"),
+  "/page.js": join(ROOT, "bench/jxl/page.js"), "/measure.mjs": join(ROOT, "bench/jxl/measure.mjs"),
+};
+const FOLDERS = { npm: join(WORK, "npm/node_modules"), openhtj2k: join(ROOT, "build/rivals/ohtj2k-web/html"), jxl: join(ROOT, "build/jxl") };
 const type = (url) => (url === "/" ? "text/html" : /\.m?js$/.test(url) ? "text/javascript" : url.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
 
 function read(url, page) {

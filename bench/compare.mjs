@@ -1,6 +1,6 @@
 // This decoder against other open ones on the same frames, natively and as WebAssembly: speed, memory and size.
-//   node bench/compare.mjs [-m NOTE]     measures everything, adds the run to bench/results.json, and writes BENCHMARKS.md
-//   node bench/compare.mjs table         writes BENCHMARKS.md again from what is there
+//   node bench/compare.mjs [-m NOTE]     measures everything, adds the run to bench/results.json, and writes htj2k/BENCHMARKS.md
+//   node bench/compare.mjs table         writes htj2k/BENCHMARKS.md again from what is there
 // Needs scripts/build-rivals.sh. Takes a minute and a half, in which the computer should have nothing else to do.
 // Pixels are compared first: a decoder is only timed on frames that it decodes as this one does, lossy ones within 1.
 import { execFile, execFileSync } from "node:child_process";
@@ -13,7 +13,7 @@ import { brotliCompressSync, gzipSync, constants } from "node:zlib";
 import { compare, isLossy } from "./frame.mjs";
 import { DECODERS } from "./rivals.mjs";
 
-const J2C = ".tools/refs/openjphjs/test/fixtures/j2c", NATIVE = "build/rivals/native", RESULTS = "bench/results.json", TABLE = "BENCHMARKS.md";
+const J2C = ".tools/refs/openjphjs/test/fixtures/j2c", NATIVE = "build/rivals/native", RESULTS = "bench/results.json", TABLE = "htj2k/BENCHMARKS.md";
 // `reduce`: width and height halved that often, from just the bytes that this takes. `slow`: also measured on the efficiency cores.
 const FRAMES = [
   { id: "CT1", file: `${J2C}/CT1.j2c`, slow: true }, { id: "XA1", file: `${J2C}/XA1.j2c` }, { id: "RG3", file: `${J2C}/RG3.j2c`, slow: true }, { id: "MG1", file: `${J2C}/MG1.j2c` },

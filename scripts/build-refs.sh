@@ -10,7 +10,7 @@ JOBS=""
 bg() { "$@" & JOBS="$JOBS $!"; }
 join() { for j in $JOBS; do wait "$j"; done; JOBS=""; }
 rust() { (cd bench/ref/rust && RUSTFLAGS="$1" cargo build -q --release --target-dir "../../../build/$2" $3 $4); }
-sed -E '/^namespace/d; s/^priv const ([A-Z0-9_]+): \[u32; ([0-9]+)\] = \[/static constexpr unsigned int \1[\2] = {/; s/^\]$/};/' src/vlc_rows.blood > build/gen/twin_rows.inc
+sed -E '/^namespace/d; s/^priv const ([A-Z0-9_]+): \[u32; ([0-9]+)\] = \[/static constexpr unsigned int \1[\2] = {/; s/^\]$/};/' htj2k/src/vlc_rows.blood > build/gen/twin_rows.inc
 
 JI="-I$J/openjph -I$J/coding -I$J/codestream -I$J/transform -I$J/others"
 HI="-I$H/coding -I$H/common -I$H/codestream -I$H/transform -I$H/interface"

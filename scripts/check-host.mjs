@@ -9,8 +9,8 @@ import { openjph } from "../bench/frame.mjs";
 import { createDecoder, FrameError } from "../web/htj2k.mjs";
 import { encode } from "./fuzz-frames.mjs";
 
-// The frames that Blood's tests use, with the pixels they must give at each size. See `Fixture` in src/codec_tests.blood.
-const file = readFileSync("testdata/frames.bin"), wasm = readFileSync("build/dist/htj2k.wasm"), frames = [], padded = (n) => (n + 3) & ~3;
+// The frames that Blood's tests use, with the pixels they must give at each size. See `Fixture` in htj2k/src/codec_tests.blood.
+const file = readFileSync("htj2k/testdata/frames.bin"), wasm = readFileSync("build/dist/htj2k.wasm"), frames = [], padded = (n) => (n + 3) & ~3;
 for (let at = 0; at < file.length; ) {
   const [length, wide, loose, n] = [0, 4, 8, 12].map((o) => file.readUInt32LE(at + o)), start = at + 16 + 4 * n, sizes = [];
   let from = start + padded(length);

@@ -1,0 +1,82 @@
+// Numbers start at the lowest bit of a byte. There is no buffer for bits: a reader is a position, and reading is one unaligned load and a shift.
+// Going past the end does no harm, and shows in the position.
+namespace jxl
+
+@derive(Copy)
+pub enum JxlError {
+    Damaged
+    /// Something that transcoded JPEG files do not have.
+    Unsupported
+    Room
+    Short
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Bits { at: u64 }
+
+/// 57 bits or more. `d` has at least 8 bytes. Near its end these are the last 8, shifted further.
+@inline(always) @overflow(wrap)
+priv fn peek(d: [u8], at: u64) -> u64 {
+    let p = std.num.min(at >> 3, d.len() - 8)
+    std.bytes.load_u64_le(d, p) >> (at - 8 * p)
+}
+
+@inline(never) @overflow(wrap)
+priv fn bits(d: [u8], mut b: Bits, n: u64) -> u64 {
+    let v = peek(d, b.at) & ((1u64 << n) - 1)
+    b.at += n
+    v
+}
+priv fn flag(d: [u8], mut b: Bits) -> bool { bits(d, mut b, 1) != 0 }
+
+@overflow(wrap)
+priv fn aligned(mut b: Bits) { b.at = (b.at + 7) & ~7u64 }
+
+/// One of four forms, each a number of bits to read and an amount to add.
+@inline(never) @overflow(wrap)
+priv fn pick(d: [u8], mut b: Bits, wide: [u8; 4], add: [u32; 4]) -> u64 {
+    let form = bits(d, mut b, 2) & 3
+    bits(d, mut b, wide[form].to_u64()) + add[form].to_u64()
+}
+priv fn enumerated(d: [u8], mut b: Bits) -> u64 { pick(d, mut b, [0, 0, 4, 6], [0, 1, 2, 18]) }
+
+@overflow(wrap)
+priv fn long_number(d: [u8], mut b: Bits) -> u64 {
+    match bits(d, mut b, 2) {
+        0 => 0u64
+        1 => 1 + bits(d, mut b, 4)
+        2 => 17 + bits(d, mut b, 8)
+        _ => {
+            let (v, shift) = (bits(d, mut b, 12), 12u64)
+            while shift < 64 && flag(d, mut b) {
+                v |= bits(d, mut b, if shift == 60 { 4 } else { 8 }) << shift
+                shift += if shift == 60 { 4 } else { 8 }
+            }
+            v
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn half_float(d: [u8], mut b: Bits) -> f32 fails { JxlError } {
+    let v = bits(d, mut b, 16)
+    let (e, m) = ((v >> 10) & 31, (v & 1023).to_f32())
+    if e == 31 { fail .Damaged }
+    let size = if e == 0 { m / 16777216.0 } else if e >= 25 { (1024.0 + m) * (1u64 << (e - 25)).to_f32() } else { (1024.0 + m) / (1u64 << (25 - e)).to_f32() }
+    if (v >> 15) != 0 { 0.0 - size } else { size }
+}
+
+/// 0 to 255.
+priv fn short_length(d: [u8], mut b: Bits, wide: u64) -> u64 {
+    if !flag(d, mut b) { return 0 }
+    let n = bits(d, mut b, wide)
+    (1u64 << n) + bits(d, mut b, n)
+}
+
+@inline(always)
+priv fn log2_floor(x: u64) -> u64 { 63 - x.leading_zeros() }
+@inline(always)
+priv fn log2_ceil(x: u64) -> u64 { if x <= 1 { 0 } else { log2_floor(x - 1) + 1 } }
+@inline(always) @overflow(wrap)
+priv fn signed(v: u32) -> i32 { ((v >> 1) ^ (0 - (v & 1))).to_i32() }

@@ -1,0 +1,435 @@
+// Planes of whole numbers, coded without loss: the 1:8 image, the settings for each block, and the quantisation tables. Each number is predicted from its
+// neighbours. A tree, which comes with the file, picks the predictor and the context by properties of the neighbours. libjxl's trees for the 1:8 image look
+// at one property only, so for them a table takes the place of the tree.
+namespace jxl
+
+/// The two properties by which libjxl's own trees decide.
+priv const GRADIENT: i32 = 9
+priv const ERROR: i32 = 15
+priv const NODES: u64 = 16384
+/// The weighted predictor keeps track of errors in planes up to this wide.
+priv const ACROSS: u64 = 4096
+
+@derive(Copy)
+@repr(C)
+priv struct Node {
+    /// What to look at, or -1 - predictor in a leaf.
+    property: i32
+    /// Anything above goes left. In a leaf, what to add to a number.
+    split: i32
+    /// In a leaf, the table.
+    left: u32
+    /// In a leaf, the factor.
+    right: u32
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Plane { at: u64, w: u64, h: u64, shift: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Weights { a: [i32; 7], w: [u32; 4] }
+
+@repr(C)
+priv struct Planes {
+    v: [i32; 262144]
+    list: [Plane; 4]
+    nodes: [Node; 16384]
+    /// The tree and code that streams can share.
+    shared: u64
+    code: Code
+    /// Four words per column, for two rows, see `Off`.
+    off: [u64; 32784]
+    /// How much each of the four predictions counts, by how far off it was nearby.
+    trusts: [u32; 1024]
+    /// The table for each value of the one property, from -512 on.
+    near: [u32; 1024]
+}
+priv const V: u64 = 262143
+
+/// The tree goes to nodes[to..], and the maps of its code to `maps`. Returns how many nodes there are.
+priv fn read_tree(d: [u8], mut b: Bits, mut t: Tables, mut p: Planes, to: u64, maps: u64) -> (u64, Code) fails { JxlError } {
+    let used = t.used
+    let small = CODE_MAPS + 8200
+    let c = read_code(d, mut b, mut t, 6, small)?
+    let r = start(d, mut b, c, 0)
+    let tables: [u64; 6] = [0; 6]
+    for i in 0u64..6 { tables[i] = t.maps[small + i].to_u64() }
+    let (n, todo, leaves): (u64, u64, u64) = (0, 1, 0)
+    while todo > 0 {
+        if to + n >= NODES { fail .Unsupported }
+        if r.at > 8 * d.len() { fail .Short }
+        todo -= 1
+        let property = number(d, mut t, c, tables[1], mut r)
+        if property > 256 { fail .Damaged }
+        if property == 0 {
+            let predictor = number(d, mut t, c, tables[2], mut r)
+            let add = signed(number(d, mut t, c, tables[3], mut r))
+            let log = number(d, mut t, c, tables[4], mut r)
+            let more = number(d, mut t, c, tables[5], mut r)
+            if predictor > 13 || log > 30 || more.to_u64() + 1 >= (1u64 << (31 - log.to_u64())) { fail .Damaged }
+            p.nodes[to + n] = Node { property: 0 - 1 - predictor.to_i32(), split: add, left: leaves.to_u32(), right: (more + 1) << log }
+            leaves += 1
+        } else {
+            let split = signed(number(d, mut t, c, tables[0], mut r))
+            p.nodes[to + n] = Node { property: property.to_i32() - 1, split, left: (to + n + todo + 1).to_u32(), right: (to + n + todo + 2).to_u32() }
+            todo += 2
+        }
+        n += 1
+    }
+    finish(d, mut b, c, r)?
+    t.used = used
+    let c = read_code(d, mut b, mut t, leaves, maps)?
+    for i in to..to + n { if p.nodes[i].property < 0 { p.nodes[i].left = t.maps[maps + p.nodes[i].left.to_u64()] } }
+    (n, c)
+}
+
+/// Reads the first `n` planes of the list.
+priv fn read_planes(d: [u8], mut b: Bits, mut t: Tables, mut p: Planes, n: u64, stream: u64) fails { JxlError } {
+    let shared = flag(d, mut b)
+    let w = Weights { a: [16, 10, 7, 7, 7, 0, 0], w: [13, 12, 12, 12] }
+    if !flag(d, mut b) {
+        for i in 0u64..7 { w.a[i] = bits(d, mut b, 5).to_i32() }
+        for i in 0u64..4 { w.w[i] = bits(d, mut b, 4).to_u32() }
+    }
+    // Colour transforms, palettes and wavelets
+    if pick(d, mut b, [0, 0, 4, 8], [0, 1, 2, 18]) != 0 { fail .Unsupported }
+    let widest: u64 = 0
+    for i in 0u64..n { if p.list[i].h > 0 { widest = std.num.max(widest, p.list[i].w) } }
+    if widest == 0 { return }
+    fill_trusts(mut p, w)
+    let (used, root, c) = (t.used, 0u64, p.code)
+    if shared {
+        if p.shared == 0 { fail .Damaged }
+    } else {
+        root = p.shared
+        let (nodes, own) = read_tree(d, mut b, mut t, mut p, root, CODE_MAPS + 4096)?
+        c = own
+    }
+    let r = start(d, mut b, c, widest)
+    for i in 0u64..n {
+        if p.list[i].w > 0 && p.list[i].h > 0 { read_plane(d, mut t, mut p, c, i, root, stream.to_i32(), w, mut r)? }
+        if r.at > 8 * d.len() { fail .Short }
+    }
+    finish(d, mut b, c, r)?
+    t.used = used
+}
+
+@overflow(wrap)
+priv fn read_plane(d: [u8], mut t: Tables, mut p: Planes, c: Code, i: u64, root: u64, stream: i32, w: Weights, mut r: Reader) fails { JxlError } {
+    // Which plane and which stream it is are the same for all numbers.
+    let at = root
+    while p.nodes[at].property == 0 || p.nodes[at].property == 1 {
+        let v = if p.nodes[at].property == 0 { i.to_i32() } else { stream }
+        at = (if v > p.nodes[at].split { p.nodes[at].left } else { p.nodes[at].right }).to_u64()
+    }
+    let l = p.list[i]
+    if c.log_alpha != 0 && c.repeats == NEVER {
+        let top = p.nodes[at]
+        if top.property == 0 - 1 && top.split == 0 && top.right == 1 { return plain(d, t.pool, c.log_alpha, top.left.to_u64(), mut p.v, l, mut r) }
+        let property = tabled(p.nodes, at, mut p.near)
+        if property == GRADIENT { return gradient(d, t.pool, c.log_alpha, p.near, mut p.v, l, mut r) }
+        if property == ERROR && l.w <= ACROSS { return weighted(d, t.pool, c.log_alpha, p.near, p.trusts, mut p.v, mut p.off, w, l, mut r) }
+    }
+    any_tree(d, mut t, mut p, c, i, at, stream, w, mut r)?
+}
+
+/// Fills `near` if the tree looks at one property only, the one that goes with the predictor of all its leaves, and returns that property, or else 0.
+@overflow(wrap)
+priv fn tabled(nodes: [Node; 16384], root: u64, mut near: [u32; 1024]) -> i32 {
+    let (todo, from, to): ([u32; 64], [u16; 64], [u16; 64]) = ([0; 64], [0; 64], [0; 64])
+    let (n, property): (u64, i32) = (1, 0)
+    todo[0] = root.to_u32()
+    to[0] = 1024
+    while n > 0 {
+        n -= 1
+        let (node, lo, hi) = (nodes[todo[n & 63].to_u64()], from[n & 63].to_u64(), to[n & 63].to_u64())
+        let own = if node.property >= 0 { node.property } else if node.property == 0 - 6 { GRADIENT } else if node.property == 0 - 7 { ERROR } else { return 0 }
+        if (own != GRADIENT && own != ERROR) || (property != 0 && own != property) { return 0 }
+        property = own
+        if node.property < 0 {
+            if node.split != 0 || node.right != 1 { return 0 }
+            for k in lo..hi { near[k & 1023] = node.left }
+        } else {
+            if node.split < 0 - 512 || node.split > 510 || n > 61 { return 0 }
+            let middle = std.num.clamp((node.split + 513).to_u64(), lo, hi)
+            todo[n & 63] = node.right
+            from[n & 63] = lo.to_u16()
+            to[n & 63] = middle.to_u16()
+            todo[(n + 1) & 63] = node.left
+            from[(n + 1) & 63] = middle.to_u16()
+            to[(n + 1) & 63] = hi.to_u16()
+            n += 2
+        }
+    }
+    property
+}
+@inline(always) @overflow(wrap)
+priv fn context(near: [u32; 1024], v: i32) -> u64 { near[std.num.clamp(v + 512, 0, 1023).to_u64()].to_u64() }
+
+/// Without repetitions and prefix codes.
+@inline(always) @overflow(wrap)
+priv fn quick(d: [u8], pool: [u64; 131200], log_alpha: u64, base: u64, mut r: Reader) -> i32 {
+    let x = token(d, pool, log_alpha, base, mut r.at, mut r.state)
+    let v = (x & 0xffff).to_u32()
+    signed(if (x & MORE) != 0 { widened(d, pool[(base - 1) & 0x1ffff], v.to_u64(), mut r.at) } else { v })
+}
+
+@inline(never) @overflow(wrap)
+priv fn plain(d: [u8], pool: [u64; 131200], log_alpha: u64, base: u64, mut v: [i32; 262144], l: Plane, mut r: Reader) {
+    let e = pool[base & 0x1ffff]
+    if (e >> 22) & 255 == 0 && (e >> 30) & 8191 == 4096 && ((e >> 30) & FOLLOWS) == 0 {
+        // The code has a single token, which takes no bits. That is so for all that a JPEG file has no use for.
+        let all = signed(((e >> 43) & 255).to_u32())
+        for i in 0u64..l.w * l.h { v[(l.at + i) & V] = all }
+        return
+    }
+    let own = r
+    for i in 0u64..l.w * l.h { v[(l.at + i) & V] = quick(d, pool, log_alpha, base, mut own) }
+    r = own
+}
+
+@inline(always)
+priv fn between(n: i32, w: i32, nw: i32) -> i32 {
+    let (lo, hi) = (std.num.min(n, w), std.num.max(n, w))
+    if nw < lo { hi } else if nw > hi { lo } else { n + w - nw }
+}
+
+@inline(never) @overflow(wrap)
+priv fn gradient(d: [u8], pool: [u64; 131200], log_alpha: u64, near: [u32; 1024], mut v: [i32; 262144], l: Plane, mut r: Reader) {
+    let own = r
+    let west: i32 = 0
+    for x in 0u64..l.w {
+        west += quick(d, pool, log_alpha, context(near, west), mut own)
+        v[(l.at + x) & V] = west
+    }
+    for y in 1u64..l.h {
+        let row = l.at + y * l.w
+        west = v[(row - l.w) & V]
+        let corner = west
+        for x in 0u64..l.w {
+            let north = v[(row - l.w + x) & V]
+            let more = quick(d, pool, log_alpha, context(near, north + west - corner), mut own)
+            let (lo, hi) = (std.num.min(north, west), std.num.max(north, west))
+            let guess = if corner < lo { hi } else if corner > hi { lo } else { north + west - corner }
+            west = guess + more
+            corner = north
+            v[(row + x) & V] = west
+        }
+    }
+    r = own
+}
+
+priv const PARTS: [u32; 64] = [
+    16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152, 1864135, 1677721, 1525201, 1398101, 1290555, 1198372, 1118481, 1048576,
+    986895, 932067, 883011, 838860, 798915, 762600, 729444, 699050, 671088, 645277, 621378, 599186, 578524, 559240, 541200, 524288,
+    508400, 493447, 479349, 466033, 453438, 441505, 430185, 419430, 409200, 399457, 390167, 381300, 372827, 364722, 356962, 349525,
+    342392, 335544, 328965, 322638, 316551, 310689, 305040, 299593, 294337, 289262, 284359, 279620, 275036, 270600, 266305, 262144,
+]
+/// The less a prediction was off nearby, the more it counts.
+@inline(always) @overflow(wrap)
+priv fn trust(off: u32, most: u32) -> u32 {
+    let log = 31 - (off + 1).leading_zeros()
+    let shift = if log > 5 { log - 5 } else { 0 }
+    4 + ((most * PARTS[(off >> shift).to_u64() & 63]) >> shift)
+}
+@overflow(wrap)
+priv fn fill_trusts(mut p: Planes, w: Weights) { for i in 0u64..1024 { p.trusts[i] = trust((i & 255).to_u32(), w.w[i >> 8]) } }
+
+/// How far off the four predictions were at one place, two in each word, and how far off the weighted one was, with its sign.
+@derive(Copy)
+priv struct Off { ab: u64, ce: u64, all: i32 }
+@inline(always) @overflow(wrap)
+priv fn off_at(off: [u64; 32784], at: u64) -> Off { Off { ab: off[at & 0x7fff], ce: off[(at + 1) & 0x7fff], all: off[(at + 2) & 0x7fff].to_i32() } }
+/// The second row in `Planes.off`.
+priv const OTHER_ROW: u64 = 16392
+
+@derive(Copy)
+priv struct Guess {
+    /// In eighths, like the four that it is made of.
+    all: i32
+    a: i32
+    b: i32
+    c: i32
+    e: i32
+    /// The largest error around, by which trees choose.
+    property: i32
+}
+
+/// The library's `abs` stays a call where size counts, which took a fifth of the time for a 1:8 image.
+@inline(always) @overflow(wrap)
+priv fn size_of(v: i32) -> i32 { (v ^ (v >> 31)) - (v >> 31) }
+
+@inline(always) @overflow(wrap)
+priv fn guess(trusts: [u32; 1024], w: Weights, west_all: i32, near_nw: Off, near_n: Off, near_ne: Off, north: i32, west: i32, ne: i32, nw: i32, nn: i32) -> Guess {
+    // In this order, what is known last is added last.
+    let (ab, ce) = (near_nw.ab + near_ne.ab + near_n.ab, near_nw.ce + near_ne.ce + near_n.ce)
+    let (sa, sb, sc, se) = (ab & 0xffffffff, ab >> 32, ce & 0xffffffff, ce >> 32)
+    let (wa, wb, wc, we): (u32, u32, u32, u32) = (0, 0, 0, 0)
+    if (ab | ce) & 0xffffff00ffffff00 == 0 {
+        wa = trusts[sa & 255]
+        wb = trusts[256 + (sb & 255)]
+        wc = trusts[512 + (sc & 255)]
+        we = trusts[768 + (se & 255)]
+    } else {
+        wa = trust(sa.to_u32(), w.w[0])
+        wb = trust(sb.to_u32(), w.w[1])
+        wc = trust(sc.to_u32(), w.w[2])
+        we = trust(se.to_u32(), w.w[3])
+    }
+    let (n, west, ne, nw, nn) = (8 * north, 8 * west, 8 * ne, 8 * nw, 8 * nn)
+    let (ow, on, onw, one) = (west_all, near_n.all, near_nw.all, near_ne.all)
+    let a = west + ne - n
+    let b = n - (((on + one + ow) * w.a[0]) >> 5)
+    let c = west - (((on + onw + ow) * w.a[1]) >> 5)
+    let e = n - ((onw * w.a[2] + on * w.a[3] + one * w.a[4] + (nn - n) * w.a[5] + (nw - west) * w.a[6]) >> 5)
+    let shift = 27 - (wa + wb + wc + we).leading_zeros()
+    let (wa, wb, wc, we) = (wa >> shift, wb >> shift, wc >> shift, we >> shift)
+    let total = wa + wb + wc + we
+    let sum = (total >> 1).to_i32() - 1 + a * wa.to_i32() + b * wb.to_i32() + c * wc.to_i32() + e * we.to_i32()
+    let all = ((sum.to_i64() * PARTS[(total - 1).to_u64() & 63].to_i64()) >> 24).to_i32()
+    let (lo, hi) = (std.num.min(west, std.num.min(ne, n)), std.num.max(west, std.num.max(ne, n)))
+    let all = if ((on ^ ow) | (on ^ onw)) > 0 { all } else { std.num.max(lo, std.num.min(hi, all)) }
+    // The first of the largest, in the order west, north, north-west, north-east.
+    let m = if size_of(onw) > size_of(on) { onw } else { on }
+    let m = if size_of(one) > size_of(m) { one } else { m }
+    Guess { all, a, b, c, e, property: if size_of(m) > size_of(ow) { m } else { ow } }
+}
+/// What to remember about a guess, now that the number `v` is known.
+@inline(always) @overflow(wrap)
+priv fn learned(g: Guess, v: i32) -> Off {
+    let v = 8 * v
+    let (a, b, c, e) = ((size_of(g.a - v) + 3) >> 3, (size_of(g.b - v) + 3) >> 3, (size_of(g.c - v) + 3) >> 3, (size_of(g.e - v) + 3) >> 3)
+    Off { ab: a.to_u64() | (b.to_u64() << 32), ce: c.to_u64() | (e.to_u64() << 32), all: g.all - v }
+}
+@inline(always) @overflow(wrap)
+priv fn keep(mut off: [u64; 32784], at: u64, o: Off) {
+    off[at & 0x7fff] = o.ab
+    off[(at + 1) & 0x7fff] = o.ce
+    off[(at + 2) & 0x7fff] = o.all.to_u32().to_u64()
+}
+
+@inline(never) @overflow(wrap)
+priv fn weighted(d: [u8], pool: [u64; 131200], log_alpha: u64, near: [u32; 1024], trusts: [u32; 1024], mut v: [i32; 262144], mut off: [u64; 32784], w: Weights, l: Plane, mut r: Reader) {
+    let own = r
+    for i in 0u64..4 * (l.w + 1) { off[(OTHER_ROW + i) & 0x7fff] = 0 }
+    for y in 0u64..l.h {
+        let (row, up) = (l.at + y * l.w, l.at + (y - 1) * l.w)
+        let upper = if y > 1 { up - l.w } else { up }
+        let (before, now): (u64, u64) = if y & 1 == 0 { (OTHER_ROW, 0) } else { (0, OTHER_ROW) }
+        let west: i32 = if y > 0 { v[up & V] } else { 0 }
+        let (n, nw, west_all): (i32, i32, i32) = (west, west, 0)
+        // Errors of the number to the west count as if they were those of the one to the north.
+        let near_n = off_at(off, before)
+        let near_nw = near_n
+        for x in 0u64..l.w {
+            let last = x + 1 == l.w
+            let ne = if y == 0 || last { n } else { v[(up + x + 1) & V] }
+            let nn = if y == 0 { n } else { v[(upper + x) & V] }
+            let near_ne = if last { near_n } else { off_at(off, before + 4 * x + 4) }
+            let g = guess(trusts, w, west_all, near_nw, near_n, near_ne, n, west, ne, nw, nn)
+            let value = ((g.all + 3) >> 3) + quick(d, pool, log_alpha, context(near, g.property), mut own)
+            v[(row + x) & V] = value
+            let o = learned(g, value)
+            keep(mut off, now + 4 * x, o)
+            west_all = o.all
+            near_nw = near_n
+            near_n = Off { ab: near_ne.ab + o.ab, ce: near_ne.ce + o.ce, all: near_ne.all }
+            west = value
+            nw = if y == 0 { value } else { n }
+            n = if y == 0 { value } else { ne }
+        }
+    }
+    r = own
+}
+
+/// What libjxl's slower settings write. Follows the tree for each number.
+@overflow(wrap)
+priv fn any_tree(d: [u8], mut t: Tables, mut p: Planes, c: Code, i: u64, root: u64, stream: i32, w: Weights, mut r: Reader) fails { JxlError } {
+    let l = p.list[i]
+    let (uses, todo): (bool, u64) = (false, 0)
+    for k in root..NODES {
+        // All nodes of a tree follow its root, in the order in which they are found.
+        if k > todo + root { break }
+        if p.nodes[k].property == ERROR || p.nodes[k].property == 0 - 7 { uses = true }
+        if p.nodes[k].property >= 0 { todo = std.num.max(todo, p.nodes[k].right.to_u64() - root) }
+    }
+    if uses {
+        if l.w > ACROSS { fail .Unsupported }
+        for k in 0u64..4 * (l.w + 1) { p.off[(OTHER_ROW + k) & 0x7fff] = 0 }
+    }
+    for y in 0u64..l.h {
+        let row = l.at + y * l.w
+        let (before, now): (u64, u64) = if y & 1 == 0 { (OTHER_ROW, 0) } else { (0, OTHER_ROW) }
+        let (last, west_all): (i32, i32) = (0, 0)
+        let near_n = off_at(p.off, before)
+        let near_nw = near_n
+        for x in 0u64..l.w {
+            let at = row + x
+            let up = at - l.w
+            let west = if x > 0 { p.v[(at - 1) & V] } else if y > 0 { p.v[up & V] } else { 0 }
+            let n = if y > 0 { p.v[up & V] } else { west }
+            let nw = if x > 0 && y > 0 { p.v[(up - 1) & V] } else { west }
+            let ne = if x + 1 < l.w && y > 0 { p.v[(up + 1) & V] } else { n }
+            let ww = if x > 1 { p.v[(at - 2) & V] } else { west }
+            let nn = if y > 1 { p.v[(up - l.w) & V] } else { n }
+            let nee = if x + 2 < l.w && y > 0 { p.v[(up + 2) & V] } else { ne }
+            let near_ne = if x + 1 == l.w { near_n } else { off_at(p.off, before + 4 * x + 4) }
+            let g = if uses { guess(p.trusts, w, west_all, near_nw, near_n, near_ne, n, west, ne, nw, nn) } else { Guess { all: 0, a: 0, b: 0, c: 0, e: 0, property: 0 } }
+            let gradient = west + n - nw
+            let k = root
+            while p.nodes[k].property >= 0 {
+                let v = match p.nodes[k].property {
+                    0 => i.to_i32(), 1 => stream, 2 => y.to_i32(), 3 => x.to_i32(), 4 => n.abs(), 5 => west.abs(), 6 => n, 7 => west,
+                    8 => west - last, 9 => gradient, 10 => west - nw, 11 => nw - n, 12 => n - ne, 13 => n - nn, 14 => west - ww, 15 => g.property,
+                    _ => other_plane(p, i, x, y, (p.nodes[k].property - 16).to_u64()),
+                }
+                k = (if v > p.nodes[k].split { p.nodes[k].left } else { p.nodes[k].right }).to_u64()
+            }
+            last = gradient
+            let leaf = p.nodes[k]
+            let (n, west, nw, ne) = (n.to_i64(), west.to_i64(), nw.to_i64(), ne.to_i64())
+            let expected = match 0 - 1 - leaf.property {
+                0 => 0i64, 1 => west, 2 => n, 3 => (west + n) / 2,
+                4 => (if (n - nw).abs() < (west - nw).abs() { west } else { n }),
+                5 => between(n.to_i32(), west.to_i32(), nw.to_i32()).to_i64(),
+                6 => ((g.all + 3) >> 3).to_i64(), 7 => ne, 8 => nw, 9 => ww.to_i64(), 10 => (west + nw) / 2, 11 => (nw + n) / 2, 12 => (n + ne) / 2,
+                _ => (6 * n - 2 * nn.to_i64() + 7 * west + ww.to_i64() + nee.to_i64() + 3 * ne + 8) / 16,
+            }
+            let more = signed(number(d, mut t, c, leaf.left.to_u64(), mut r)).to_i64()
+            let value = (more * leaf.right.to_i64() + leaf.split.to_i64() + expected).to_i32()
+            p.v[at & V] = value
+            if uses {
+                let o = learned(g, value)
+                keep(mut p.off, now + 4 * x, o)
+                west_all = o.all
+                near_nw = near_n
+                near_n = Off { ab: near_ne.ab + o.ab, ce: near_ne.ce + o.ce, all: near_ne.all }
+            }
+        }
+        if r.at > 8 * d.len() { fail .Short }
+    }
+}
+
+/// Four properties for each of the planes before that has the same size, the nearest first.
+@inline(never) @overflow(wrap)
+priv fn other_plane(p: Planes, i: u64, x: u64, y: u64, property: u64) -> i32 {
+    let (l, skip, k) = (p.list[i], property / 4, i)
+    while k > 0 {
+        k -= 1
+        let o = p.list[k]
+        if o.w != l.w || o.h != l.h || o.shift != l.shift { continue }
+        if skip > 0 {
+            skip -= 1
+            continue
+        }
+        let at = o.at + y * o.w + x
+        let v = p.v[at & V]
+        let west = if x > 0 { p.v[(at - 1) & V] } else { 0 }
+        let n = if y > 0 { p.v[(at - o.w) & V] } else { west }
+        let nw = if x > 0 && y > 0 { p.v[(at - o.w - 1) & V] } else { west }
+        return match property & 3 { 0 => v.abs(), 1 => v, 2 => (v - between(n, west, nw)).abs(), _ => v - between(n, west, nw) }
+    }
+    0
+}

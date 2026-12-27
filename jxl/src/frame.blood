@@ -1,0 +1,587 @@
+// A frame goes through in rows of blocks, across all groups, so that memory grows with the width of a picture and not with its area. Only the 1:8 image is
+// decoded as a whole first: everything else depends on it.
+namespace jxl
+
+@repr(C)
+pub struct Decoder {
+    priv t: Tables
+    priv p: Planes
+    priv h: Header
+    /// 0 no picture, 1 header read.
+    priv state: u64
+    priv reduce: u64
+    /// How many samples a block has across, and how many altogether.
+    priv size: u64
+    priv unit: u64
+    /// How bright one step of each coefficient is, one colour after the other, and one step of the mean.
+    priv steps: [f32; 192]
+    priv mean_steps: [f32; 3]
+    priv fine: f32
+    /// What sets contexts apart: thresholds of the means, and by which of them a block lies between, one colour after the other, its own context.
+    priv limits: [i32; 48]
+    priv limit_count: [u64; 3]
+    priv kinds: [u8; 256]
+    priv own: u64
+    priv logs: [u64; 4]
+    /// Where the tables of the block contexts start in the pool, for each pass.
+    priv pairs: [u64; 4]
+    priv filled: [u8; 64]
+    priv cases: [u8; 16]
+    priv less: f32
+    /// For each number of coefficients that follow, which part of the block those before are in.
+    priv reach: [u32; 1024]
+    priv cover: [u32; 256]
+    priv coefs: [i16; 16384]
+    priv tasks: [Task; 8]
+    priv asked: u64
+    priv taken: u64
+    priv failed: u64
+    /// If all codes are as libjxl's usual settings make them, and how tokens become numbers then.
+    priv fast: u64
+    priv form: u64
+    /// Per stream, colour and column, how many coefficients the last block had.
+    priv counts: [u8; 131072]
+    priv at: [u64; 1024]
+    priv states: [u32; 1024]
+    /// The blocks of a group's row in the order of the file, for a full group and for the last one: where their coefficients go (bits 0 to 6), column (8 to 12),
+    /// colour (16 and 17), row among those of its colour (18) and of brightness (19), and the column for brightness (24 on).
+    priv list: [u32; 256]
+    priv listed: [u64; 2]
+    /// Places in the scratch memory.
+    priv means: [u64; 3]
+    priv means_across: [u64; 3]
+    priv contexts: u64
+    priv factors: [u64; 3]
+    priv factors_across: u64
+    priv strips: [u64; 3]
+    priv stride: [u64; 3]
+    priv above: [u64; 3]
+    priv lines: u64
+    priv need: u64
+    /// Each of `TURNS` eight times, and all that twice.
+    priv turns: [i16; 80]
+}
+
+/// How many units make one step of brightness, and half of what blue and red need of the two colours.
+priv const GAINS: [f32; 3] = [56.704, 64.0, 44.864]
+priv const BIAS: [f32; 3] = [0.94534993, 0.9299455, 0.9500649]
+/// Factors that coefficients come with: 1, and the cosine of each frequency's rotation times the square root of 2.
+priv const SCALE8: [f32; 8] = [1.0, 1.3870399, 1.306563, 1.1758755, 1.0, 1.1758755, 1.306563, 1.3870399]
+priv const SCALE4: [f32; 4] = [1.0, 1.306563, 1.0, 1.306563]
+priv const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+@inline(always)
+priv fn half(v: u64, r: u64) -> u64 { (v + (1u64 << r) - 1) >> r }
+
+/// Reads the headers, and tells what decoding at 1 / 2^reduce of the size takes: width, height, components, orientation, bytes of the picture, 16-bit words of
+/// scratch memory, and how many bytes of the file each size needs, the full one first.
+pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) fails { JxlError } {
+    f.state = 0
+    if info.len() < 10 { fail .Room }
+    f.t.used = 0
+    f.t.marked = NEVER
+    let b = Bits { at: 0 }
+    // Behind the end of what there is of a file, anything can seem wrong.
+    try { read_header(d, mut b, mut f.t, mut f.h)? } catch { e => if b.at > 8 * d.len() { fail .Short } else { fail e } }
+    f.reduce = std.num.min(reduce, 3)
+    f.size = 8u64 >> f.reduce
+    f.unit = f.size * f.size
+    place(mut f)
+    let (w, h) = (half(f.h.w, f.reduce), half(f.h.h, f.reduce))
+    let comps: u64 = if f.h.grey != 0 { 1 } else { 3 }
+    let all = [w, h, comps, f.h.orientation, w * h * comps, f.need]
+    for i in 0u64..6 { info[i] = all[i].to_u32() }
+    for r in 0u64..4 { info[6 + r] = end_of(f.h, r).to_u32() }
+    f.state = 1
+}
+
+/// Where the last section ends that a size needs.
+priv fn end_of(h: Header, r: u64) -> u64 {
+    let last: u64 = 0
+    let n = if h.count == 1 { 1 } else if r == 3 { 1 + h.areas } else { 2 + h.areas + h.groups * h.needs[r].to_u64() }
+    for i in 0u64..n { last = std.num.max(last, h.from[i].to_u64() + h.size[i].to_u64()) }
+    last
+}
+
+@overflow(wrap)
+priv fn place(mut f: Decoder) {
+    let at: u64 = 0
+    let colours = f.h.grey == 0
+    for c in 0u64..3 {
+        let (w, h) = (if c == 1 { f.h.across } else { f.h.across >> f.h.half_w }, if c == 1 { f.h.down } else { f.h.down >> f.h.half_h })
+        f.means[c] = at + 8
+        // A margin on both sides, and room for groups of eight.
+        f.means_across[c] = w + 16
+        at += (w + 16) * h
+    }
+    f.contexts = at
+    at += f.h.across * f.h.down
+    f.factors_across = (f.h.across + 7) >> 3
+    let factors = f.factors_across * ((f.h.down + 7) >> 3)
+    f.factors = [at, 0, at + factors]
+    at += 2 * factors
+    f.lines = at
+    // The smoother needs two rows of each colour, and colours of half the size two rows each for the way to the full one.
+    at += 6 * (f.h.across * f.size + 48)
+    if f.reduce < 3 {
+        for c in 0u64..3 {
+            let w = if c == 1 { f.h.across } else { f.h.across >> f.h.half_w }
+            f.stride[c] = w * f.size + 16
+            // Colours of half the height need the next row of blocks, so there are two rows at a time.
+            let rows = if f.h.half_h == 0 { f.size } else if c == 1 { 4 * f.size } else { 2 * f.size }
+            f.strips[c] = at + 8
+            at += if c == 1 || colours { f.stride[c] * rows } else { 0 }
+            f.above[c] = at + 8
+            at += if c != 1 && colours { f.stride[c] } else { 0 }
+        }
+    }
+    f.need = at + 16
+}
+
+pub fn decode_frame(mut f: Decoder, d: [u8], mut m: [i16], mut out: [u8]) fails { JxlError } {
+    if f.state != 1 { fail .Damaged }
+    let comps: u64 = if f.h.grey != 0 { 1 } else { 3 }
+    if m.len() < f.need || out.len() < half(f.h.w, f.reduce) * half(f.h.h, f.reduce) * comps { fail .Room }
+    if end_of(f.h, f.reduce) > d.len() { fail .Short }
+    let single = f.h.count == 1
+    let passes = f.h.needs[f.reduce].to_u64()
+    f.t.used = 0
+    f.t.marked = NEVER
+    f.p.shared = 0
+    let b = Bits { at: 8 * f.h.from[0].to_u64() }
+    read_global(mut f, d, mut b)?
+    for g in 0u64..f.h.areas {
+        if !single { b.at = 8 * f.h.from[1 + g].to_u64() }
+        read_area(mut f, d, mut b, mut m, g)?
+    }
+    finish_means(mut f, mut m)
+    if f.reduce == 3 {
+        show(f, mut m, mut out, 0, f.h.h, 0)
+        return
+    }
+    if !single { b.at = 8 * f.h.from[1 + f.h.areas].to_u64() }
+    read_tables(mut f, d, mut b, passes)?
+    fill_values(mut f, passes)
+    prepare(mut f, passes)
+    let (rows, per_group, height) = (f.h.down >> f.h.half_h, 32u64 >> f.h.half_h, half(f.h.h, f.reduce))
+    let tall = f.size << f.h.half_h
+    for j in 0u64..rows {
+        if j % per_group == 0 { start_groups(mut f, d, b, j / per_group, passes) }
+        if f.h.half_h != 0 && j > 0 {
+            // The last row of colours of the row of blocks before the one that is to be shown makes room for a new one.
+            for c in 0u64..3 {
+                if c != 1 && f.h.grey == 0 { for x in 0u64..f.stride[c] - 8 { m[f.above[c] + x] = m[f.strips[c] + ((j & 1) * f.size + f.size - 1) * f.stride[c] + x] } }
+            }
+        }
+        let g: u64 = 0
+        while g < f.h.groups_across {
+            let n = std.num.min(f.h.groups_across - g, 2)
+            decode_groups(mut f, d, m, g, n, passes, j, j % per_group == 0)?
+            for i in 0u64..n { draw_group(mut f, mut m, g + i, i, j) }
+            g += 2
+        }
+        if j % per_group == per_group - 1 || j + 1 == rows { finish_groups(f, d, passes, j / per_group)? }
+        if f.h.half_h == 0 {
+            show(f, mut m, mut out, j * tall, (j + 1) * tall, 0)
+        } else {
+            let kept = if j > 0 { (j - 1) * f.size } else { 0 }
+            if j > 0 { show(f, mut m, mut out, (j - 1) * tall, j * tall, kept) }
+            if j + 1 == rows { show(f, mut m, mut out, j * tall, height, kept) }
+        }
+    }
+}
+
+/// Steps of the means, contexts, and the tree for all that follows.
+@overflow(wrap)
+priv fn read_global(mut f: Decoder, d: [u8], mut b: Bits) fails { JxlError } {
+    let means: [f32; 3] = [1.0 / 4096.0, 1.0 / 512.0, 1.0 / 256.0]
+    if !flag(d, mut b) { for c in 0u64..3 { means[c] = half_float(d, mut b)? / 128.0 } }
+    f.fine = 65536.0 / pick(d, mut b, [11, 11, 12, 16], [1, 2049, 4097, 8193]).to_f32()
+    let quant = pick(d, mut b, [0, 5, 8, 16], [16, 1, 1, 1]).to_f32()
+    for c in 0u64..3 { f.mean_steps[c] = f.fine / quant * means[c] * 255.0 * gain(f.h, c) }
+    let (between, quants): (u64, u64) = (1, 1)
+    f.limit_count = [0; 3]
+    f.kinds = [0; 256]
+    if flag(d, mut b) {
+        for i in 0u64..3 { f.kinds[64 * i] = [7u8, 0, 7][i] }
+        f.own = 15
+    } else {
+        for c in 0u64..3 {
+            f.limit_count[c] = bits(d, mut b, 4)
+            between *= f.limit_count[c] + 1
+            for i in 0u64..f.limit_count[c] { f.limits[16 * c + i] = signed(pick(d, mut b, [4, 8, 16, 32], [0, 16, 272, 65808]).to_u32()) }
+        }
+        quants += bits(d, mut b, 4)
+        for _i in 1u64..quants { pick(d, mut b, [2, 3, 5, 8], [0, 4, 12, 44]) }
+        if between * quants > 64 { fail .Damaged }
+        f.own = read_map(d, mut b, mut f.t, 0, 39 * between * quants, 0)?
+        if f.own > 16 { fail .Damaged }
+        // Of all sizes of blocks only 8 x 8 occurs, and of all quantisation factors only the smallest.
+        for c in 0u64..3 { for i in 0u64..between { f.kinds[64 * c + i] = f.t.cluster[[1u64, 0, 2][c] * 13 * quants * between + i] } }
+    }
+    // How colours follow from brightness. A JPEG file has nothing like that for its means.
+    if flag(d, mut b) { fail .Unsupported }
+    if pick(d, mut b, [0, 0, 8, 16], [84, 256, 2, 258]) != 84 || half_float(d, mut b)? != 0.0 || half_float(d, mut b)? != 0.0 || bits(d, mut b, 16) != 0x8080 { fail .Unsupported }
+    if flag(d, mut b) {
+        let (n, c) = read_tree(d, mut b, mut f.t, mut f.p, 0, CODE_MAPS)?
+        f.p.shared = n
+        f.p.code = c
+    }
+    if b.at > 8 * d.len() { fail .Short }
+}
+priv fn gain(h: Header, c: u64) -> f32 { if h.ycc != 0 { GAINS[c] } else { 64.0 } }
+
+/// The means of up to 256 x 256 blocks, and settings for them.
+@overflow(wrap)
+priv fn read_area(mut f: Decoder, d: [u8], mut b: Bits, mut m: [i16], g: u64) fails { JxlError } {
+    let (x0, y0) = (256 * (g % f.h.areas_across), 256 * (g / f.h.areas_across))
+    let (w, h) = (std.num.min(f.h.across - x0, 256), std.num.min(f.h.down - y0, 256))
+    let (cw, ch) = (w >> f.h.half_w, h >> f.h.half_h)
+    // Means in fractions of a step
+    if bits(d, mut b, 2) != 0 { fail .Unsupported }
+    f.p.list[0] = Plane { at: 0, w, h, shift: 0 }
+    f.p.list[1] = Plane { at: w * h, w: cw, h: ch, shift: 0 }
+    f.p.list[2] = Plane { at: w * h + cw * ch, w: cw, h: ch, shift: 0 }
+    read_planes(d, mut b, mut f.t, mut f.p, 3, 1 + g)?
+    for c in 0u64..3 {
+        let l = f.p.list[[1u64, 0, 2][c]]
+        let (across, down) = if c == 1 { (0u64, 0u64) } else { (f.h.half_w, f.h.half_h) }
+        for y in 0u64..l.h {
+            let to = f.means[c] + ((y0 >> down) + y) * f.means_across[c] + (x0 >> across)
+            for x in 0u64..l.w { m[to + x] = std.num.clamp(f.p.v[(l.at + y * l.w + x) & V], 0 - 32767, 32767).to_i16() }
+        }
+    }
+    if f.reduce == 3 { return }
+    let n = f.limit_count
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let k: u64 = 0
+            for c in 0u64..3 {
+                let c = [0u64, 2, 1][c]
+                let l = f.p.list[[1u64, 0, 2][c]]
+                let v = f.p.v[(l.at + (if c == 1 { y } else { y >> f.h.half_h }) * l.w + (if c == 1 { x } else { x >> f.h.half_w })) & V]
+                k *= n[c] + 1
+                for i in 0u64..n[c] { if v > f.limits[16 * c + i] { k += 1 } }
+            }
+            m[f.contexts + (y0 + y) * f.h.across + x0 + x] = k.to_i16()
+        }
+    }
+    // For each 8 x 8 blocks, how much brightness goes into each colour. For each block its size and its quantisation, and what filters it needs.
+    let (n, fw, fh) = (1 + bits(d, mut b, log2_ceil(w * h)), (w + 7) >> 3, (h + 7) >> 3)
+    f.p.list[0] = Plane { at: 0, w: fw, h: fh, shift: 3 }
+    f.p.list[1] = Plane { at: fw * fh, w: fw, h: fh, shift: 3 }
+    f.p.list[2] = Plane { at: 2 * fw * fh, w: n, h: 2, shift: 0 }
+    f.p.list[3] = Plane { at: 2 * fw * fh + 2 * n, w, h, shift: 0 }
+    read_planes(d, mut b, mut f.t, mut f.p, 4, 1 + 2 * f.h.areas + g)?
+    if n != w * h { fail .Unsupported }
+    let (size, quant): (i32, bool) = (0, false)
+    for i in 0u64..n {
+        size |= f.p.v[(2 * fw * fh + i) & V]
+        quant = quant || f.p.v[(2 * fw * fh + n + i) & V] > 0
+    }
+    if size != 0 || quant { fail .Unsupported }
+    for c in 0u64..2 {
+        for y in 0u64..fh {
+            for x in 0u64..fw {
+                let v = std.num.clamp(f.p.v[(c * fw * fh + y * fw + x) & V], 0 - 128, 127).to_f32()
+                if v != 0.0 && f.h.half_w + f.h.half_h != 0 { fail .Unsupported }
+                m[f.factors[2 * c] + ((y0 >> 3) + y) * f.factors_across + (x0 >> 3) + x] = rounded(v / 84.0 * gain(f.h, 2 * c) * 128.0)
+            }
+        }
+    }
+}
+@inline(always)
+priv fn rounded(v: f32) -> i16 { std.num.clamp((if v < 0.0 { v - 0.5 } else { v + 0.5 }).to_i32(), 0 - 32767, 32767).to_i16() }
+
+/// Turns steps into 64ths of brightness. Means that differ from their neighbours by less than quantisation explains move towards them, but not those in the
+/// first and the last row and column.
+@overflow(wrap)
+priv fn finish_means(mut f: Decoder, mut m: [i16]) {
+    let (w, h, next) = (f.h.across, f.h.down, f.h.across + 16)
+    let (a, z) = (f.lines + 8, f.lines + 8 + 3 * next)
+    let (first, last) = if f.h.grey != 0 { (1u64, 2u64) } else { (0u64, 3u64) }
+    // A picture in RGB has 0 for black. In YCbCr that is the middle, and the inverse DCT needs it there.
+    let middle: f32 = if f.h.ycc != 0 { 0.0 } else { 8192.0 }
+    let smooth = f.h.smooth != 0 && w > 2 && h > 2
+    for y in 0u64..h {
+        let (before, now) = if y & 1 == 0 { (a, z) } else { (z, a) }
+        let inside = smooth && y > 0 && y + 1 < h
+        for c in first..last {
+            let (wide, high) = if c == 1 { (w, h) } else { (w >> f.h.half_w, h >> f.h.half_h) }
+            if y >= high { continue }
+            let row = f.means[c] + y * f.means_across[c]
+            if smooth { for x in 0u64..w { m[now + c * next + x] = m[row + x] } }
+            if inside { continue }
+            let x: u64 = 0
+            while x < wide {
+                std.simd.i16x8.store_slice(scaled(std.simd.i32x8.to_f32(wide8(m, row + x)), f.mean_steps[c], middle), mut m, row + x)
+                x += 8
+            }
+        }
+        if !inside { continue }
+        let x: u64 = 0
+        while x < w {
+            smooth8(mut m, before + x, now + x, next, f.means, f.means_across, y, x, f.mean_steps, middle, first, last)
+            x += 8
+        }
+        for c in first..last {
+            for k in 0u64..2 {
+                let x = k * (w - 1)
+                m[f.means[c] + y * f.means_across[c] + x] = rounded(m[now + c * next + x].to_f32() * f.mean_steps[c] - middle)
+            }
+        }
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn smooth8(mut m: [i16], up: u64, at: u64, next: u64, means: [u64; 3], across: [u64; 3], y: u64, x: u64, steps: [f32; 3], middle: f32, first: u64, last: u64) {
+    let (off, was): ([simd<f32, 8>; 3], [simd<f32, 8>; 3]) = ([std.simd.f32x8.splat(0.0); 3], [std.simd.f32x8.splat(0.0); 3])
+    let gap = std.simd.f32x8.splat(0.5)
+    for c in first..last {
+        let (up, at, down) = (up + c * next, at + c * next, means[c] + (y + 1) * across[c] + x)
+        let v = wide8(m, at)
+        let sides = wide8(m, up) + wide8(m, down) + wide8(m, at - 1) + wide8(m, at + 1) - (v << std.simd.i32x8.splat(2))
+        let corners = wide8(m, up - 1) + wide8(m, up + 1) + wide8(m, down - 1) + wide8(m, down + 1) - (v << std.simd.i32x8.splat(2))
+        was[c] = std.simd.i32x8.to_f32(v)
+        off[c] = std.simd.i32x8.to_f32(sides) * std.simd.f32x8.splat(0.20345139757231578) + std.simd.i32x8.to_f32(corners) * std.simd.f32x8.splat(0.0334829185968739)
+        gap = std.simd.f32x8.max(gap, std.simd.f32x8.abs(off[c]))
+    }
+    let much = std.simd.f32x8.max(std.simd.f32x8.splat(3.0) - gap * std.simd.f32x8.splat(4.0), std.simd.f32x8.splat(0.0))
+    for c in first..last { std.simd.i16x8.store_slice(scaled(was[c] + off[c] * much, steps[c], middle), mut m, means[c] + y * across[c] + x) }
+}
+@inline(always)
+priv fn wide8(m: [i16], at: u64) -> simd<i32, 8> { std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(m, at)) }
+@inline(always) @overflow(wrap)
+priv fn scaled(v: simd<f32, 8>, step: f32, middle: f32) -> simd<i16, 8> {
+    // Cutting off rounds down once all numbers are positive.
+    let v = std.simd.f32x8.to_i32(v * std.simd.f32x8.splat(step) + std.simd.f32x8.splat(32768.5 - middle)) - std.simd.i32x8.splat(32768)
+    narrow(std.simd.i32x8.max(std.simd.i32x8.min(v, std.simd.i32x8.splat(32767)), std.simd.i32x8.splat(0 - 32767)))
+}
+
+/// Quantisation tables, orders and codes of coefficients.
+@overflow(wrap)
+priv fn read_tables(mut f: Decoder, d: [u8], mut b: Bits, passes: u64) fails { JxlError } {
+    // The library's own tables, or one of the ways to describe others but as they are
+    if flag(d, mut b) || bits(d, mut b, 3) != 7 { fail .Unsupported }
+    let step = half_float(d, mut b)? * 255.0 * f.fine
+    for c in 0u64..3 { f.p.list[c] = Plane { at: 64 * c, w: 8, h: 8, shift: 0 } }
+    read_planes(d, mut b, mut f.t, mut f.p, 3, 1 + 3 * f.h.areas)?
+    for i in 0u64..192 {
+        if f.p.v[i] <= 0 { fail .Damaged }
+        f.steps[i] = f.p.v[i].to_f32() * step
+    }
+    // Tables for other sizes of blocks
+    if bits(d, mut b, 48) != 0 { fail .Unsupported }
+    // More than one set of codes
+    if bits(d, mut b, log2_ceil(f.h.groups)) != 0 { fail .Unsupported }
+    let maps = CODE_MAPS + 8200
+    f.fast = 1
+    for p in 0u64..passes {
+        let used = pick(d, mut b, [0, 0, 0, 13], [0x5f, 0x13, 0, 0])
+        for c in 0u64..3 { for i in 0u64..64 { f.h.order[192 * p + 64 * c + i] = i.to_u16() } }
+        if used & ~1u64 != 0 { fail .Unsupported }
+        if used != 0 {
+            let c = read_code(d, mut b, mut f.t, 8, maps)?
+            let r = start(d, mut b, c, 0)
+            for i in 0u64..3 { read_order(d, mut f.t, c, maps, mut r, 1, mut f.h.order[192 * p + 64 * i..192 * p + 64 * i + 64]) }
+            finish(d, mut b, c, r)?
+        }
+        f.t.marked = 16
+        let c = read_code(d, mut b, mut f.t, 495 * f.own, CONTEXTS + 8192 * p)?
+        f.t.marked = NEVER
+        if c.repeats != NEVER { fail .Unsupported }
+        f.logs[p] = c.log_alpha
+        if p == 0 { f.form = c.same }
+        if c.log_alpha != 7 || c.same != f.form || f.form >= 0x10000 { f.fast = 0 }
+        if b.at > 8 * d.len() { fail .Short }
+    }
+    start_pairs(mut f, passes)?
+}
+
+/// Rows of 16 values, per pass and colour, by how many coefficients follow. In a row, there is one for each token: its place in the block, and from bit 16 on
+/// what it is worth. The first is for zeros, which all go to the place of the mean.
+@overflow(wrap)
+priv fn fill_values(mut f: Decoder, passes: u64) {
+    fill_worth(mut f, 0.145 * 16384.0, BIAS)
+    for p in 0u64..passes {
+        for c in 0u64..3 {
+            let (at, cover): (u64, u32) = (64 * (4 * p + c), 0)
+            for k in 1u64..64 {
+                let place = ZIGZAG[f.h.order[192 * p + 64 * c + k].to_u64() & 63].to_u64()
+                let (row, column, left) = (place >> 3, place & 7, 64 - k)
+                let inside = row < f.size && column < f.size
+                let scale = f.steps[64 * c + place] * gain(f.h, c) * (if !inside { 0.0 } else if f.size == 8 { SCALE8[row] * SCALE8[column] } else if f.size == 4 { SCALE4[row] * SCALE4[column] } else { 1.0 })
+                if inside { cover |= ANY | (if row >= 4 { TALL } else { 0 }) | (if column >= 4 { WIDE } else { 0 }) }
+                f.reach[at + left - 1] = cover
+                fill_row(mut f, at + left, if inside { row * f.size + column } else { 0 }, scale)
+            }
+        }
+    }
+}
+@overflow(wrap)
+priv fn fill_row(mut f: Decoder, at: u64, place: u64, scale: f32) {
+    let (row, worth, factor) = (VALUES + 16 * (at & 1023), WORTH + ((at & 0xc0) << 4), (scale * 1024.0 + 0.5).to_u32())
+    f.t.maps[FACTORS + (at & 1023)] = factor
+    f.t.maps[row] = 0
+    for t in 1u64..16 { f.t.maps[row + t] = place.to_u32() | (product(f.t.maps[(worth + t) & 0xffff], factor).to_u32() << 16) }
+}
+
+/// The blocks of one group's row, if it is `w` blocks wide.
+@overflow(wrap)
+priv fn fill_list(mut f: Decoder, which: u64, w: u64) {
+    let n: u64 = 0
+    for y in 0u64..1 + f.h.half_h {
+        for x in 0u64..w {
+            for i in 0u64..3 {
+                let c = [1u64, 0, 2][i]
+                if c != 1 && ((x & f.h.half_w) != 0 || y != 0) { continue }
+                let column = if c == 1 { x } else { x >> f.h.half_w }
+                let at = (if c == 1 { 32 * y } else { 64 + 16 * c }) + column
+                f.list[128 * which + (n & 127)] = (at | (column << 8) | (c << 16) | (y << 18) | (y << 19) | (x << 24)).to_u32()
+                n += 1
+            }
+        }
+    }
+    f.listed[which] = n
+}
+
+@overflow(wrap)
+priv fn section(f: Decoder, g: u64, p: u64) -> u64 { 2 + f.h.areas + p * f.h.groups + g }
+
+@overflow(wrap)
+priv fn start_groups(mut f: Decoder, d: [u8], b: Bits, row: u64, passes: u64) {
+    for g in 0u64..f.h.groups_across {
+        for p in 0u64..passes {
+            let k = (4 * g + p) & 1023
+            let at = if f.h.count == 1 { b.at } else { 8 * f.h.from[section(f, row * f.h.groups_across + g, p)].to_u64() }
+            f.states[k] = if f.logs[p] == 0 { 0x130000 } else { peek(d, at).to_u32() }
+            f.at[k] = at + (if f.logs[p] == 0 { 0 } else { 32 })
+        }
+    }
+}
+@overflow(wrap)
+priv fn finish_groups(f: Decoder, d: [u8], passes: u64, row: u64) fails { JxlError } {
+    for g in 0u64..f.h.groups_across {
+        for p in 0u64..passes {
+            let k = (4 * g + p) & 1023
+            let i = section(f, row * f.h.groups_across + g, p)
+            let end = if f.h.count == 1 { 8 * d.len() } else { 8 * (f.h.from[i].to_u64() + f.h.size[i].to_u64()) }
+            if f.states[k] != 0x130000 || f.at[k] > end { fail .Damaged }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn prepare(mut f: Decoder, passes: u64) {
+    fill_list(mut f, 0, 32)
+    fill_list(mut f, 1, f.h.across - 32 * (f.h.groups_across - 1))
+    // As a whole, the array would go over the stack, which is too small for that.
+    for i in 0u64..16384 { f.coefs[i] = 0 }
+    for i in 0u64..256 { f.cover[i] = 0 }
+    for i in 0u64..80 { f.turns[i] = TURNS[i / 8 % 5] }
+    f.failed = 0
+    if f.fast != 0 { fill_tokens(mut f, f.form) }
+}
+
+/// Which list of blocks a group has: the last one in a row may be narrower than the others.
+@inline(always) @overflow(wrap)
+priv fn list_of(f: Decoder, g: u64) -> u64 { if g + 1 == f.h.groups_across { 1 } else { 0 } }
+
+/// The coefficients of one row of blocks in one group or two.
+@overflow(wrap)
+priv fn decode_groups(mut f: Decoder, d: [u8], m: [i16], g: u64, n: u64, passes: u64, j: u64, top: bool) fails { JxlError } {
+    f.asked = 0
+    for p in 0u64..passes {
+        for i in 0u64..n {
+            let which = list_of(f, g + i)
+            f.tasks[f.asked & 7] = Task {
+                stream: 4 * (g + i) + p, pass: p, side: i, next: 128 * which, last: 128 * which + f.listed[which], row: f.contexts + (j << f.h.half_h) * f.h.across + 32 * (g + i), top: if top { 1 } else { 0 }, block: 0,
+            }
+            f.asked += 1
+        }
+    }
+    if f.fast != 0 { run(mut f, d, m) } else { run_any(mut f, d, m) }
+    if f.failed != 0 { fail .Damaged }
+}
+
+@overflow(wrap)
+priv fn draw_group(mut f: Decoder, mut m: [i16], g: u64, side: u64, j: u64) {
+    let which = list_of(f, g)
+    let slot = if f.h.half_h != 0 { j & 1 } else { 0 }
+    let mean: i16 = 0
+    let bright = false
+    for i in 0u64..f.listed[which] {
+        let e = f.list[(128 * which + i) & 255].to_u64()
+        let (n, x, c, y) = ((e & 127) + 128 * side, (e >> 8) & 31, (e >> 16) & 3, (e >> 18) & 1)
+        let (dx, dy) = if c == 1 { (0u64, f.h.half_h) } else { (f.h.half_w, 0u64) }
+        let v = m[f.means[c] + ((j << dy) + y) * f.means_across[c] + ((32 * g) >> dx) + x]
+        let stride = f.stride[c]
+        let to = f.strips[c] + (((slot << dy) + y) * f.size) * stride + (((32 * g) >> dx) + x) * f.size
+        let cover = f.cover[n & 255]
+        f.cover[n & 255] = 0
+        if c != 1 && f.h.grey != 0 { continue }
+        if cover & ANY == 0 {
+            even(mut m, to, stride, f.size, v)
+        } else {
+            let at = n * f.unit
+            f.coefs[at & 0x3fff] = v
+            if f.size == 8 { block8(mut f.coefs, at, cover, f.turns, mut m, to, stride) } else if f.size == 4 { block4(mut f.coefs, at, f.turns, mut m, to, stride) } else { block2(mut f.coefs, at, mut m, to, stride) }
+        }
+        if c == 1 {
+            mean = v
+            bright = cover & ANY != 0
+        } else if bright && f.h.half_w + f.h.half_h == 0 {
+            let factor = m[f.factors[c] + (j >> 3) * f.factors_across + ((32 * g + x) >> 3)]
+            if factor != 0 { mix(mut m, f.strips[1] + (to - f.strips[c]), to, stride, f.size, mean, factor) }
+        }
+    }
+}
+
+/// Rows of pixels from `y0` on, before `y1`. At 1:8, the means are the picture. Rows of colours before `kept` are not in the ring any more, but the last
+/// one of them is in `above`.
+@overflow(wrap)
+priv fn show(f: Decoder, mut m: [i16], mut out: [u8], y0: u64, y1: u64, kept: u64) {
+    let (w, h) = (half(f.h.w, f.reduce), half(f.h.h, f.reduce))
+    let whole = f.reduce == 3
+    let (at, stride) = if whole { (f.means, f.means_across) } else { (f.strips, f.stride) }
+    // Rows go round in a ring, of two rows of blocks if colours have half the height, and else of one.
+    let ring = if whole { ~0u64 } else if f.h.half_h != 0 { 2 * f.size - 1 } else { f.size - 1 }
+    let bright_ring = if whole { ~0u64 } else { ((ring + 1) << f.h.half_h) - 1 }
+    let comps: u64 = if f.h.grey != 0 { 1 } else { 3 }
+    let (cw, ch) = (half(w, f.h.half_w), half(h, f.h.half_h))
+    let y1 = std.num.min(y1, h)
+    for y in y0..y1 {
+        let row = at[1] + (y & bright_ring) * stride[1]
+        let from = y * w * comps
+        let colours: [u64; 3] = [0; 3]
+        if comps == 3 {
+            for c in 0u64..3 {
+                if c == 1 { continue }
+                let k = f.lines + c * (w + 24) + 8
+                let line = if f.h.half_h == 0 { at[c] + (y & ring) * stride[c] } else {
+                    let near = y >> 1
+                    let far = if y & 1 != 0 { std.num.min(near + 1, ch - 1) } else if near > 0 { near - 1 } else { 0 }
+                    let above = far < kept
+                    between_rows(mut m, at[c] + (near & ring) * stride[c], if above { f.above[c] } else { at[c] + (far & ring) * stride[c] }, k, cw)
+                    k
+                }
+                colours[c] = line
+                if f.h.half_w != 0 {
+                    m[line - 1] = m[line]
+                    m[line + cw] = m[line + cw - 1]
+                    colours[c] = f.lines + (c + 1) * (w + 24) + 8
+                    between_columns(mut m, line, colours[c], cw)
+                }
+            }
+        }
+        let body = w & ~7u64
+        if comps == 1 { grey_row(m, row, body, mut out[from..from + body]) } else { colour_row(m, row, colours[0], colours[2], body, f.h.ycc != 0, mut out[from..from + 3 * body]) }
+        if body < w {
+            let t: [u8; 32] = [0; 32]
+            if comps == 1 { grey_row(m, row + body, 8, mut t[0..8]) } else { colour_row(m, row + body, colours[0] + body, colours[2] + body, 8, f.h.ycc != 0, mut t[0..24]) }
+            for i in 0u64..(w - body) * comps { out[from + body * comps + i] = t[i] }
+        }
+    }
+}

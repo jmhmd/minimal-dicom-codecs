@@ -1,4 +1,4 @@
-// Host for build/dist/htj2k.wasm in browsers, workers and Node. README.md describes its interface.
+// Host for build/dist/htj2k.wasm in browsers, workers and Node. htj2k/README.md describes its interface.
 //
 // The module hands out finished rows a stripe at a time, and they go straight to where they are wanted. So WebAssembly memory never holds
 // the whole image, nor all of a large coded frame.

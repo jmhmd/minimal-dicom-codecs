@@ -1,0 +1,10 @@
+/// JPEG XL decoder for transcoded JPEG files. No capabilities, no `std.Unsafe`.
+Package {
+    name: "jxl"
+    version: "0.0.1"
+    toolchain: "0.0.22"
+    src: "src"
+    caps: []
+    test_caps: [.Fs, .Env]
+    ffi: Ffi { symbols: ["jb_*"] }
+}

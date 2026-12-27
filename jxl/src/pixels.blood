@@ -1,0 +1,275 @@
+// From coefficients to pixels, in 16-bit numbers that count 64ths of a brightness step. That is exact enough to be within one step of libjxl, which uses
+// floating point, and takes half as many vectors. With 128ths, steep edges between black and white would overflow.
+//
+// The coefficients come with factors, see `SCALE8`, so that the rotations of the inverse DCT take one multiplication per input, by a tangent. The variant of
+// Arai, Agui and Nakajima takes fewer multiplications and as many instructions, but its errors are twice as large, up to 1.9 steps in pictures of noise.
+// Blocks are stored on their side, so the first pass gives columns, and one transposition in the middle is all it takes.
+namespace jxl
+
+@inline(always)
+priv fn v8(x: i16) -> simd<i16, 8> { std.simd.i16x8.splat(x) }
+@inline(always)
+priv fn bytes_of(v: simd<i16, 8>) -> simd<u8, 16> { let t: [u8; 16] = [0; 16]; std.simd.i16x8.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+@inline(always)
+priv fn i16_of(v: simd<u8, 16>) -> simd<i16, 8> { let t: [u8; 16] = [0; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.i16x8.load(t, 0) }
+
+/// (a * b) >> 16. Both forms become what the processor has for that.
+@inline(always) @overflow(wrap)
+priv fn high(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
+    let p = std.simd.i32x8.widen_i16(a) * std.simd.i32x8.widen_i16(b)
+    let t: [u8; 32] = [0; 32]
+    std.simd.i32x8.store(p, mut t, 0)
+    let (x, y) = (std.simd.i16x8.to_array(std.simd.i16x8.load(t, 0)), std.simd.i16x8.to_array(std.simd.i16x8.load(t, 16)))
+    std.simd.i16x8.from_array([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]])
+}
+/// (a * b) >> 13, rounded.
+@inline(always) @overflow(wrap)
+priv fn times(a: simd<i16, 8>, b: i16) -> simd<i16, 8> {
+    narrow((std.simd.i32x8.widen_i16(a) * std.simd.i32x8.widen_i16(v8(b)) + std.simd.i32x8.splat(4096)) >> std.simd.i32x8.splat(13))
+}
+@inline(always)
+priv fn narrow(p: simd<i32, 8>) -> simd<i16, 8> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i32x8.store(p, mut t, 0)
+    let (x, y) = (std.simd.i16x8.to_array(std.simd.i16x8.load(t, 0)), std.simd.i16x8.to_array(std.simd.i16x8.load(t, 16)))
+    std.simd.i16x8.from_array([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]])
+}
+
+/// 0, and 65536 times the tangents of 1, 2 and 3 sixteenths of pi and the cosine of four, the last two less 1. They come from memory, so that LLVM cannot
+/// know them: it would make two instructions of each multiplication in WebAssembly, and widen vectors lane by lane if it saw where they come from. The 0 hides that.
+priv const TURNS: [i16; 5] = [0, 13036, 27146, -21746, -19195]
+@derive(Copy)
+priv struct Turns { none: simd<i16, 8>, t1: simd<i16, 8>, t2: simd<i16, 8>, t3: simd<i16, 8>, c4: simd<i16, 8> }
+@inline(always)
+priv fn turns(t: [i16; 80], at: u64) -> Turns {
+    let none = std.simd.i16x8.load_slice(t, at)
+    Turns { none, t1: std.simd.i16x8.load_slice(t, at + 8) ^ none, t2: std.simd.i16x8.load_slice(t, at + 16) ^ none, t3: std.simd.i16x8.load_slice(t, at + 24) ^ none, c4: std.simd.i16x8.load_slice(t, at + 32) ^ none }
+}
+@inline(always) @overflow(wrap)
+priv fn pass8(mut v: [simd<i16, 8>; 8], turn: [i16; 80]) {
+    let t = turns(turn, 0)
+    let (v1, v2, v3, v5, v6, v7) = (v[1] ^ t.none, v[2] ^ t.none, v[3] ^ t.none, v[5] ^ t.none, v[6] ^ t.none, v[7] ^ t.none)
+    let (a, b, c, e) = (v[0] + v[4], v[0] - v[4], v2 + high(v6, t.t2), high(v2, t.t2) - v6)
+    let (p, q) = (v1 + high(v7, t.t1), high(v1, t.t1) - v7)
+    let (r, s) = (v3 + v5 + high(v5, t.t3), v3 - v5 + high(v3, t.t3))
+    join(mut v, t, a, b, c, e, p, q, r, s)
+}
+/// If the last four are 0.
+@inline(always) @overflow(wrap)
+priv fn pass8_half(mut v: [simd<i16, 8>; 8], turn: [i16; 80]) {
+    let t = turns(turn, 40)
+    let (a, p, c, r) = (v[0], v[1] ^ t.none, v[2] ^ t.none, v[3] ^ t.none)
+    join(mut v, t, a, a, c, high(c, t.t2), p, high(p, t.t1), r, r + high(r, t.t3))
+}
+@inline(always) @overflow(wrap)
+priv fn join(mut v: [simd<i16, 8>; 8], turn: Turns, a: simd<i16, 8>, b: simd<i16, 8>, c: simd<i16, 8>, e: simd<i16, 8>, p: simd<i16, 8>, q: simd<i16, 8>, r: simd<i16, 8>, s: simd<i16, 8>) {
+    let (e0, e1, e2, e3) = (a + c, b + e, b - e, a - c)
+    let (t, u) = (p - r, q + s)
+    let (x, y) = (t + u, t - u)
+    let (o0, o1, o2, o3) = (p + r, x + high(x, turn.c4), y + high(y, turn.c4), q - s)
+    v[0] = e0 + o0
+    v[1] = e1 + o1
+    v[2] = e2 + o2
+    v[3] = e3 + o3
+    v[4] = e3 - o3
+    v[5] = e2 - o2
+    v[6] = e1 - o1
+    v[7] = e0 - o0
+}
+
+@inline(always)
+priv fn lower(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
+    let (x, y) = (std.simd.i16x8.to_array(a), std.simd.i16x8.to_array(b))
+    std.simd.i16x8.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3]])
+}
+@inline(always)
+priv fn upper(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
+    let (x, y) = (std.simd.i16x8.to_array(a), std.simd.i16x8.to_array(b))
+    std.simd.i16x8.from_array([x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]])
+}
+@inline(always)
+priv fn transpose(mut v: [simd<i16, 8>; 8]) {
+    let (a0, a1, a2, a3) = (lower(v[0], v[4]), upper(v[0], v[4]), lower(v[1], v[5]), upper(v[1], v[5]))
+    let (a4, a5, a6, a7) = (lower(v[2], v[6]), upper(v[2], v[6]), lower(v[3], v[7]), upper(v[3], v[7]))
+    let (b0, b1, b2, b3) = (lower(a0, a4), upper(a0, a4), lower(a1, a5), upper(a1, a5))
+    let (b4, b5, b6, b7) = (lower(a2, a6), upper(a2, a6), lower(a3, a7), upper(a3, a7))
+    v[0] = lower(b0, b4)
+    v[1] = upper(b0, b4)
+    v[2] = lower(b1, b5)
+    v[3] = upper(b1, b5)
+    v[4] = lower(b2, b6)
+    v[5] = upper(b2, b6)
+    v[6] = lower(b3, b7)
+    v[7] = upper(b3, b7)
+}
+
+/// Bits of `cover`: something in the lower half of the rows, and of the columns.
+priv const TALL: u32 = 1
+priv const WIDE: u32 = 2
+priv const ANY: u32 = 4
+
+@inline(always)
+priv fn load(coefs: [i16; 16384], at: u64) -> simd<i16, 8> { std.simd.i16x8.load_slice(coefs, at) }
+@inline(always)
+priv fn save(v: simd<i16, 8>, mut m: [i16], at: u64) { std.simd.i16x8.store_slice(v, mut m, at) }
+
+/// Without loops, which stay loops for WebAssembly, and would keep the vectors in memory.
+@inline(never) @overflow(wrap)
+priv fn block8(mut coefs: [i16; 16384], at: u64, cover: u32, turn: [i16; 80], mut m: [i16], to: u64, stride: u64) {
+    let at = at & 0x3fc0
+    let v = [load(coefs, at), load(coefs, at + 8), load(coefs, at + 16), load(coefs, at + 24), load(coefs, at + 32), load(coefs, at + 40), load(coefs, at + 48), load(coefs, at + 56)]
+    // A plain 0 would become a call to fill memory, which takes longer.
+    let zero = std.simd.i16x8.load_slice(turn, 0)
+    save(zero, mut coefs, at)
+    save(zero, mut coefs, at + 8)
+    save(zero, mut coefs, at + 16)
+    save(zero, mut coefs, at + 24)
+    save(zero, mut coefs, at + 32)
+    save(zero, mut coefs, at + 40)
+    save(zero, mut coefs, at + 48)
+    save(zero, mut coefs, at + 56)
+    if (cover & TALL) != 0 { pass8(mut v, turn) } else { pass8_half(mut v, turn) }
+    transpose(mut v)
+    if (cover & WIDE) != 0 { pass8(mut v, turn) } else { pass8_half(mut v, turn) }
+    save(v[0], mut m, to)
+    save(v[1], mut m, to + stride)
+    save(v[2], mut m, to + 2 * stride)
+    save(v[3], mut m, to + 3 * stride)
+    save(v[4], mut m, to + 4 * stride)
+    save(v[5], mut m, to + 5 * stride)
+    save(v[6], mut m, to + 6 * stride)
+    save(v[7], mut m, to + 7 * stride)
+}
+
+/// The upper left quarter of the coefficients gives a block of half the size.
+@inline(always) @overflow(wrap)
+priv fn pass4(mut v: [simd<i16, 8>; 4], t: Turns) {
+    let (v1, v3) = (v[1] ^ t.none, v[3] ^ t.none)
+    let (a, b, c, e) = (v[0] + v[2], v[0] - v[2], v1 + high(v3, t.t2), high(v1, t.t2) - v3)
+    v[0] = a + c
+    v[1] = b + e
+    v[2] = b - e
+    v[3] = a - c
+}
+/// Writes four columns too many, which the next block overwrites.
+@inline(never) @overflow(wrap)
+priv fn block4(mut coefs: [i16; 16384], at: u64, turn: [i16; 80], mut m: [i16], to: u64, stride: u64) {
+    let (at, t) = (at & 0x3ff0, turns(turn, 0))
+    let v: [simd<i16, 8>; 4] = [v8(0); 4]
+    let (a, b) = (std.simd.i16x8.load_slice(coefs, at), std.simd.i16x8.load_slice(coefs, at + 8))
+    std.simd.i16x8.store_slice(t.none, mut coefs, at)
+    std.simd.i16x8.store_slice(t.none, mut coefs, at + 8)
+    v[0] = a
+    v[1] = std.simd.i16x8.from_array([std.simd.i16x8.lane(a, 4), std.simd.i16x8.lane(a, 5), std.simd.i16x8.lane(a, 6), std.simd.i16x8.lane(a, 7), 0, 0, 0, 0])
+    v[2] = b
+    v[3] = std.simd.i16x8.from_array([std.simd.i16x8.lane(b, 4), std.simd.i16x8.lane(b, 5), std.simd.i16x8.lane(b, 6), std.simd.i16x8.lane(b, 7), 0, 0, 0, 0])
+    pass4(mut v, t)
+    let (x, y) = (lower(v[0], v[2]), lower(v[1], v[3]))
+    let (p, q) = (lower(x, y), upper(x, y))
+    v[0] = p
+    v[1] = std.simd.i16x8.from_array([std.simd.i16x8.lane(p, 4), std.simd.i16x8.lane(p, 5), std.simd.i16x8.lane(p, 6), std.simd.i16x8.lane(p, 7), 0, 0, 0, 0])
+    v[2] = q
+    v[3] = std.simd.i16x8.from_array([std.simd.i16x8.lane(q, 4), std.simd.i16x8.lane(q, 5), std.simd.i16x8.lane(q, 6), std.simd.i16x8.lane(q, 7), 0, 0, 0, 0])
+    pass4(mut v, t)
+    save(v[0], mut m, to)
+    save(v[1], mut m, to + stride)
+    save(v[2], mut m, to + 2 * stride)
+    save(v[3], mut m, to + 3 * stride)
+}
+@inline(never) @overflow(wrap)
+priv fn block2(mut coefs: [i16; 16384], at: u64, mut m: [i16], to: u64, stride: u64) {
+    let at = at & 0x3ffc
+    let (a, b, c, e) = (coefs[at], coefs[at + 1], coefs[at + 2], coefs[at + 3])
+    for i in 0u64..4 { coefs[at + i] = 0 }
+    m[to] = a + b + c + e
+    m[to + 1] = a + b - c - e
+    m[to + stride] = a - b + c - e
+    m[to + stride + 1] = a - b - c + e
+}
+
+/// A block with nothing but its mean.
+@inline(always) @overflow(wrap)
+priv fn even(mut m: [i16], to: u64, stride: u64, size: u64, v: i16) {
+    if size == 2 {
+        for i in 0u64..4 { m[to + (i & 1) + (i >> 1) * stride] = v }
+        return
+    }
+    for i in 0u64..size { std.simd.i16x8.store_slice(v8(v), mut m, to + i * stride) }
+}
+
+/// Adds brightness, less its mean, to a colour.
+@inline(never) @overflow(wrap)
+priv fn mix(mut m: [i16], from: u64, to: u64, stride: u64, size: u64, mean: i16, factor: i16) {
+    if size == 2 {
+        for i in 0u64..4 {
+            let at = (i & 1) + (i >> 1) * stride
+            m[to + at] += (((m[from + at] - mean).to_i32() * factor.to_i32() + 4096) >> 13).to_i16()
+        }
+        return
+    }
+    let mean = v8(mean)
+    // Beyond a block of 4 x 4 there is the next one, which is still to come. So what is wrong there does not stay.
+    for i in 0u64..size {
+        let at = i * stride
+        std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(m, to + at) + times(std.simd.i16x8.load_slice(m, from + at) - mean, factor), mut m, to + at)
+    }
+}
+
+/// Three quarters of the nearer row and one quarter of the farther one.
+@inline(never) @overflow(wrap)
+priv fn between_rows(mut m: [i16], near: u64, far: u64, to: u64, n: u64) {
+    let i: u64 = 0
+    while i < n {
+        let (a, b) = (std.simd.i16x8.load_slice(m, near + i), std.simd.i16x8.load_slice(m, far + i))
+        std.simd.i16x8.store_slice(a + ((b - a + v8(2)) >> v8(2)), mut m, to + i)
+        i += 8
+    }
+}
+/// The same across. Takes one sample more on both sides, and gives 2 * n.
+@inline(never) @overflow(wrap)
+priv fn between_columns(mut m: [i16], from: u64, to: u64, n: u64) {
+    let i: u64 = 0
+    while i < n {
+        let (a, west, east) = (std.simd.i16x8.load_slice(m, from + i), std.simd.i16x8.load_slice(m, from + i - 1), std.simd.i16x8.load_slice(m, from + i + 1))
+        let (l, r) = (a + ((west - a + v8(2)) >> v8(2)), a + ((east - a + v8(2)) >> v8(2)))
+        std.simd.i16x8.store_slice(lower(l, r), mut m, to + 2 * i)
+        std.simd.i16x8.store_slice(upper(l, r), mut m, to + 2 * i + 8)
+        i += 8
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn step(v: simd<i16, 8>) -> simd<i16, 8> { std.simd.i16x8.min(std.simd.i16x8.max(std.simd.i16x8.sat_add(v, v8(128 * 64 + 32)) >> v8(6), v8(0)), v8(255)) }
+
+priv const FIRST: [u8; 16] = [0, 1, 255, 2, 3, 255, 4, 5, 255, 6, 7, 255, 8, 9, 255, 10]
+priv const FIRST_BLUE: [u8; 16] = [255, 255, 0, 255, 255, 2, 255, 255, 4, 255, 255, 6, 255, 255, 8, 255]
+/// From byte 8 on.
+priv const LAST: [u8; 16] = [255, 6, 7, 255, 8, 9, 255, 10, 11, 255, 12, 13, 255, 14, 15, 255]
+priv const LAST_BLUE: [u8; 16] = [4, 255, 255, 6, 255, 255, 8, 255, 255, 10, 255, 255, 12, 255, 255, 14]
+
+/// One row, from brightness, blue and red to RGB, or RGB as it is. The colours come multiplied by half of what blue and red need of them. Writes groups of
+/// eight pixels.
+@inline(never) @overflow(wrap)
+priv fn colour_row(m: [i16], y: u64, cb: u64, cr: u64, n: u64, ycc: bool, mut out: [u8]) {
+    let (first, first_blue, last, last_blue) = (std.simd.u8x16.from_array(FIRST), std.simd.u8x16.from_array(FIRST_BLUE), std.simd.u8x16.from_array(LAST), std.simd.u8x16.from_array(LAST_BLUE))
+    let i: u64 = 0
+    while i < n {
+        let (l, u, v) = (std.simd.i16x8.load_slice(m, y + i), std.simd.i16x8.load_slice(m, cb + i), std.simd.i16x8.load_slice(m, cr + i))
+        let (r, g, b) = if ycc { (step(std.simd.i16x8.sat_add(l, std.simd.i16x8.sat_add(v, v))), step(std.simd.i16x8.sat_sub(std.simd.i16x8.sat_sub(l, times(u, 3182)), times(v, 8345))), step(std.simd.i16x8.sat_add(l, std.simd.i16x8.sat_add(u, u)))) } else { (step(u), step(l), step(v)) }
+        let rg = bytes_of(r | (g << v8(8)))
+        let b = bytes_of(b)
+        std.simd.u8x16.store_slice(rg.swizzle(first) | b.swizzle(first_blue), mut out, 3 * i)
+        std.simd.u8x16.store_slice(rg.swizzle(last) | b.swizzle(last_blue), mut out, 3 * i + 8)
+        i += 8
+    }
+}
+@inline(never) @overflow(wrap)
+priv fn grey_row(m: [i16], y: u64, n: u64, mut out: [u8]) {
+    let i: u64 = 0
+    while i < n {
+        let t: [u8; 16] = [0; 16]
+        std.simd.i16x8.store(step(std.simd.i16x8.load_slice(m, y + i)), mut t, 0)
+        for k in 0u64..8 { out[i + k] = t[2 * k] }
+        i += 8
+    }
+}
