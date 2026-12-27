@@ -74,6 +74,11 @@ function readPnm(file) {
   const body = new Uint8Array(b.subarray(head.length)), depth = Math.ceil(Math.log2(+max + 1));
   return split({ w: +w, h: +h, comps: kind === "6" ? 3 : 1, depth, signed: 0, pixels: +max > 255 ? swapped(body) : body });
 }
+// Colour of half the width and height, which the decoder repeats.
+function readYuv(file, w, h) {
+  const b = readFileSync(file), [across, down] = [w >> 1, h >> 1], from = (c) => (c ? w * h + (c - 1) * across * down : 0);
+  return [0, 1, 2].map((c) => ({ w, h, depth: 8, data: Int32Array.from({ length: w * h }, (_, i) => { const [x, y] = [i % w, (i / w) | 0]; return b[from(c) + (c ? (y >> 1) * across + (x >> 1) : i)]; }) }));
+}
 const split = ({ w, h, comps, depth, signed, pixels }) => {
   const all = new Int32Array(samples(pixels, depth, signed)); if (comps === 1) return [{ w, h, depth, data: all }];
   return Array.from({ length: comps }, (_, c) => { const data = new Int32Array(w * h); for (let i = 0, o = c; i < data.length; i++, o += comps) data[i] = all[o]; return { w, h, depth, data }; });
@@ -101,7 +106,9 @@ function beyond(b) {
       const [w, h, x, y, tw, th, tx, ty] = Array.from({ length: 8 }, (_, i) => u32(p + 6 + 4 * i)), comps = u16(p + 38); size = [w, h];
       if (x || y || tx || ty) what.add("origin"); if (Math.ceil((w - tx) / tw) * Math.ceil((h - ty) / th) > 1) what.add("tiles");
       if (comps > 4) what.add("components");
-      for (let c = 0; c < comps; c++) { const q = p + 40 + 3 * c; if ((b[q] & 127) > 15) what.add("depth"); if (b[q] !== b[p + 40]) what.add("mixed depths"); if (u16(q + 1) !== 0x0101) what.add("subsampling"); }
+      for (let c = 0; c < comps; c++) { const q = p + 40 + 3 * c; if ((b[q] & 127) > 15) what.add("depth"); if (b[q] !== b[p + 40]) what.add("mixed depths"); }
+      const by = Array.from({ length: comps }, (_, c) => u16(p + 41 + 3 * c)), colour = [0x0101, 0x0102, 0x0201, 0x0202].includes(by[1]);
+      if (by.some((v) => v !== 0x0101) && !(comps === 3 && by[0] === 0x0101 && by[1] === by[2] && colour)) what.add("other subsampling");
     } else if (m === 0xff52) {
       [order, levels, style] = [b[p + 5], b[p + 9], b[p + 12]];
       if (u16(p + 6) > 1) what.add("layers"); if ((style & ~8) !== 0x40) what.add(style & 0x40 ? "HT mixed with older blocks" : "not HT"); if (b[p + 8] > 1) what.add("component transforms"); if (b[p + 13] > 1) what.add("other wavelets");
@@ -138,10 +145,12 @@ function standard(stream, decode) {
 
 // What OpenJPEG makes of the JP2 files that the committee's JPH files were made from without loss: the beginning of the pixels' SHA-256.
 const JPH = {
-  file1_b12: "41cae35ed1905f8f", file2_b12: "ebc52398ccb8e556", file4_b12: "e0f1b55216eef5e0", file5_b12: "93fdd6ed3c35b7fd", file6_b15: "fc6415c4516e1d5c",
+  file1_b12: "41cae35ed1905f8f", file2_b12: "ebc52398ccb8e556", file3_b12: "f11b275bc77b00ec", file4_b12: "e0f1b55216eef5e0", file5_b12: "93fdd6ed3c35b7fd", file6_b15: "fc6415c4516e1d5c",
   file7_b19: "7f7b6f4a660953ed", file8_b11: "422f300f9d2f45d9", file9_b12: "11cb9e295f81609a",
 };
 const sha = (b) => createHash("sha256").update(b).digest("hex");
+// OpenJPEG turns the subsampled one into RGB, and cuts off fractions where this decoder rounds.
+const asRgb = (p) => p.map((_, i) => { const [y, u, v] = [p[i - (i % 3)], p[i - (i % 3) + 1] - 128, p[i - (i % 3) + 2] - 128]; return Math.max(0, Math.min(255, [y + Math.trunc(1.402 * v), y - Math.trunc(0.344 * u + 0.714 * v), y + Math.trunc(1.772 * u)][i % 3])); });
 
 const coding = (b) => { let p = 2; while (b.readUInt16BE(p) !== 0xff52) p += 2 + b.readUInt16BE(p + 2); return { colour: b[p + 8] > 0, exact: b[p + 13] === 1 }; };
 const luma = (b, parts) => {
@@ -168,10 +177,10 @@ const TESTS = {
     files: () => list(`${ISO}/testfiles_jph`, /\.jph$/),
     judge(stream, decode) {
       const [, n, bits] = /file(\d+)_b(\d+)/.exec(stream), a = decode(0);
-      if (JPH[stream]) return sha(a.pixels).startsWith(JPH[stream]) ? [] : ["other pixels than OpenJPEG's"];
+      if (JPH[stream]) return sha(n === "3" ? asRgb(a.pixels) : a.pixels).startsWith(JPH[stream]) ? [] : ["other pixels than OpenJPEG's"];
       // The shortened ones: what the committee's decoder lost. File 2 has its components in another order there, and file 9 is compared in the colours of its palette.
       const said = readFileSync(`${ISO}/testfiles_jph/stats_${n}.${n === "4" ? "ttx" : "txt"}`, "latin1").split(`----B=${bits}----`)[1].split("----B=")[0];
-      const rows = said.split("\n").filter((l) => /^[\s\d.,inf]+$/.test(l) && /\d/.test(l)).map(numbers), [most, mean] = a.comps === 1 && n !== "9" ? [[rows[0][0]], [rows[0][1]]] : rows;
+      const rows = said.split("\n").filter((l) => /^[\s\d.,inf]+$/.test(l) && /\d/.test(l)).map(numbers), [most, mean] = (a.comps === 1 && n !== "9") || n === "3" ? [0, 1].map((i) => rows.map((r) => r[i])) : rows;
       let whole = split(decode(0, Object.keys(JPH).find((k) => k.startsWith(`file${n}_`)))), parts = split(a); if (n === "2") parts.reverse(), whole.reverse();
       if (n === "9") {
         const f = readFileSync(`${ISO}/testfiles_jph/${stream}.jph`), table = f.indexOf("pclr") + 10; // after the number of entries and of columns, and their depths
@@ -183,8 +192,8 @@ const TESTS = {
   OpenJPH: {
     files: () => list(OJPH, /\.(jph|j2c)$/),
     judge(stream, decode) {
-      const all = readFileSync(`${OJPH}/mse_pae.txt`, "latin1").split("\n"), at = all.findIndex((l) => l.startsWith(`${stream}.`)), parts = split(decode(0));
-      return against("OpenJPH", parts, pnm(`${OJPH}/${all[at].split(" ")[1]}`), parts.map((_, i) => numbers(all[at + 1 + i])));
+      const all = readFileSync(`${OJPH}/mse_pae.txt`, "latin1").split("\n"), at = all.findIndex((l) => l.startsWith(`${stream}.`)), parts = split(decode(0)), was = `${OJPH}/${all[at].split(" ")[1]}`;
+      return against("OpenJPH", parts, was.endsWith("yuv") ? readYuv(was, parts[0].w, parts[0].h) : pnm(was), parts.map((_, i) => numbers(all[at + 1 + i])));
     },
   },
   Cornerstone: {

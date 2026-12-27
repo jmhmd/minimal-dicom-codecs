@@ -157,9 +157,10 @@ Both formats store the same numbers and differ only in the last coding step. `op
 | One tile | JPEG 2000, Cornerstone's decoder | HTJ2K, this decoder | HTJ2K, Cornerstone's | HTJ2K, OpenHTJ2K's |
 |---|--:|--:|--:|--:|
 | Full colour | 1.9 ms | 0.5 ms | 0.9 ms | 0.7 ms |
-| Colour at half width (57% of these slides) | 2.0 ms | refused | **wrong colours** | 0.5 ms |
+| Colour at half width (57% of these slides) | 2.0 ms | 0.3 ms | **wrong colours** | 0.5 ms |
 
-For colour at half width only OpenHTJ2K's wasm decoder gave the right result. It hands out brightness and colour separately, and the shader has to join them.
+Colour at half width needs care in the viewer. This decoder repeats it to the full width, or hands out RGB on request, in the same time. OpenHTJ2K's hands out
+brightness and colour separately, and the shader has to join them.
 
 ## What the viewer must correct
 
@@ -230,10 +231,10 @@ already falls back to it.
 
 ## What it means for this decoder
 
-- **Nothing is missing for slides that were coded as HTJ2K:** 4,032 decodes of 1,008 tiles and frames at four sizes agree with OpenJPH, 2,082 of them exactly
-  and 1,950 within 1.
+- **Nothing is missing for slides that were coded as HTJ2K:** 5,268 decodes of 1,317 tiles and frames at four sizes agree with OpenJPH, 2,867 of them exactly
+  and 2,401 within 1.
 - **Sizes above 65,535 pixels,** which 41% of the slides have, are no problem, because each tile is a picture of its own.
-- **Colour at half width** is the one gap. 57% of the JPEG 2000 slides store colour that way: they can become HTJ2K without loss, but this decoder refuses them.
+- **Colour at half width,** as 57% of the JPEG 2000 slides have it, was the one gap. It is closed since 26 December.
 - **Smaller sizes inside a tile** help radiology, but little here. In lossy tiles at full magnification the half-size part already holds 83% of the bytes.
 
 ## How it was measured
@@ -246,7 +247,7 @@ already falls back to it.
 - **Whole files:** 24 levels of 4 to 20 MB.
 - **Images without loss:** JPEG XL's usual setting is effort 7, its fastest effort 1.
 - **Versions:** OpenHTJ2K `7a370ab`, `workerd` of 2026-12-23, Chrome 159, libjxl 0.13.0, jpegli `c7d342c`, libjpeg-turbo 3.2.1, OpenJPH's
-  encoder from `.tools`, `codec-libjxl` 1.2.1, and this decoder at commit `07123c7`.
+  encoder from `.tools`, `codec-libjxl` 1.2.1, and this decoder at commit `07123c7`, or for colour at half width the version after `66aec78`.
 
 ## Not tested
 

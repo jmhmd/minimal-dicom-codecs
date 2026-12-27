@@ -43,12 +43,14 @@ priv fn step_size(hd: Header, top: u64, c: u64, r: u64, b: u64) -> f32 {
     let size = ((step & 2047) | 2048).to_f64() * (1u64 << up).to_f64() / (1u64 << (42 - planes + exponent)).to_f64()
     // A single row or column is not filtered in that direction. Finer levels see this band in their LL.
     if r > 0 {
-        if shrink(hd.w, hd.levels - r) > 1 { size = if (b & 1) != 0 { size / K97 } else { size * K97 } }
-        if shrink(hd.h, hd.levels - r) > 1 { size = if (b & 2) != 0 { size / K97 } else { size * K97 } }
+        let (w, h) = size_of(hd, c, r)
+        if w > 1 { size = if (b & 1) != 0 { size / K97 } else { size * K97 } }
+        if h > 1 { size = if (b & 2) != 0 { size / K97 } else { size * K97 } }
     }
     for i in r + 1..top + 1 {
-        if shrink(hd.w, hd.levels - i) > 1 { size = size * K97 }
-        if shrink(hd.h, hd.levels - i) > 1 { size = size * K97 }
+        let (w, h) = size_of(hd, c, i)
+        if w > 1 { size = size * K97 }
+        if h > 1 { size = size * K97 }
     }
     size.to_f32()
 }

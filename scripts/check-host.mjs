@@ -60,6 +60,15 @@ for (const options of [undefined, null, {}, { reduce: 0 }, { target: undefined }
   const got = decoder.decode(bytes, options).pixels; assert.deepEqual(raw(got), pixels);
   if (options?.byteLength) assert.equal(got.buffer, options.buffer ?? options);
 }
+// Colour of half the width comes at full width, and as RGB on request, by both functions. Other frames do not change.
+{
+  const half = frames.find((f) => !f.loose && f.bytes.readUInt32BE(45) === 0x07020107), grey = frames.find((f) => decoder.info(f.bytes).components === 1), was = decoder.decode(half.bytes), rgb = decoder.decode(half.bytes, { rgb: true });
+  assert.deepEqual([was.subsampled, rgb.subsampled, decoder.info(half.bytes).subsampled, decoder.info(grey.bytes).subsampled], [true, true, true, false]);
+  for (let y = 0; y < was.height; y++) for (let x = 1; x < was.width; x += 2) { const i = 3 * (y * was.width + x); assert.deepEqual(was.pixels.slice(i + 1, i + 3), was.pixels.slice(i - 2, i)); }
+  was.pixels.forEach((_, i) => { const [y, u, v] = was.pixels.subarray(i - (i % 3)), want = [y + 1.402 * (v - 128), y - 0.344136 * (u - 128) - 0.714136 * (v - 128), y + 1.772 * (u - 128)][i % 3]; assert.ok(Math.abs(rgb.pixels[i] - Math.max(0, Math.min(255, want))) <= 0.51); });
+  const parts = []; decoder.decodeRows(half.bytes, (rows) => { parts.push(Buffer.from(rows)); }, { rgb: true }); assert.deepEqual(Buffer.concat(parts), raw(rgb.pixels)); assert.notDeepEqual(raw(rgb.pixels), raw(was.pixels));
+  assert.deepEqual(raw(decoder.decode(grey.bytes, { rgb: true }).pixels), raw(decoder.decode(grey.bytes).pixels));
+}
 for (const reduce of [-1, NaN, "x"]) assert.throws(() => decoder.decode(bytes, { reduce }), RangeError);
 
 // The lengths of tile-parts in every form that the standard has, in the only frame here with some for each size. In two markers they

@@ -27,14 +27,14 @@ const WASM = process.env.BLOOD_WASM ?? "build/dist/htj2k.wasm";
 export async function blood(file = WASM) {
   const d = await createDecoder(readFileSync(file)), room = keeper();
   const failed = (e) => { if (e instanceof FrameError) return { status: e.status }; throw e; };
-  return { name: "blood", decode(bytes, reduce = 0) {
+  return { name: "blood", decode(bytes, reduce = 0, rgb = false) {
     let pixels, row;
     try {
-      const { width: w, height: h, components: comps, bits: depth, signed, levels } = d.decodeRows(bytes, (rows, y, i) => {
+      const { width: w, height: h, components: comps, bits: depth, signed, levels, subsampled } = d.decodeRows(bytes, (rows, y, i) => {
         if (y === 0) pixels = room((row = i.width * i.components * (i.bits > 8 ? 2 : 1)) * i.height);
         pixels.set(rows, y * row);
-      }, { reduce });
-      return { status: 0, w, h, comps, depth, signed: signed ? 1 : 0, levels, pixels };
+      }, { reduce, rgb });
+      return { status: 0, w, h, comps, depth, signed: signed ? 1 : 0, levels, subsampled, pixels };
     } catch (e) { return failed(e); }
   }, breakpoints: (bytes) => d.breakpoints(bytes), whole(bytes, reduce) { const { pixels: p } = d.decode(bytes, { reduce }); return new Uint8Array(p.buffer, p.byteOffset, p.byteLength); } };
 }
@@ -46,11 +46,11 @@ const STACK = 32768; // what scripts/wasm-ld.sh sets
 export async function bare(file = WASM) {
   const e = await module(file), state = e.memory.buffer.byteLength; e.memory.grow(Math.ceil(e.hb_decoder_size() / 65536) + 1);
   const info = state + e.hb_decoder_size(), data = info + 64, RUBBISH = 0xa7;
-  const decode = (bytes, rows = Infinity, reduce = 0) => {
+  const decode = (bytes, rows = Infinity, reduce = 0, rgb = false) => {
     const need = (n) => { const more = n - e.memory.buffer.byteLength; if (more > 0) e.memory.grow(Math.ceil(more / 65536)); return new Uint8Array(e.memory.buffer); };
     need(data + bytes.length).set(bytes, data);
     new Uint8Array(e.memory.buffer).fill(RUBBISH, 0, STACK);
-    let status = e.hb_frame_info(state, data, bytes.length, reduce, info, 16); if (status) return { status };
+    let status = e.hb_frame_info(state, data, bytes.length, reduce, info, 16, rgb ? 1 : 0); if (status) return { status };
     const [w, h, comps, depth, signed, size, words] = new Uint32Array(e.memory.buffer, info, 7), row = size / h, part = Math.min(rows, h) * row;
     const mem = (data + bytes.length + 15) & ~15, out = mem + words * 4, end = out + part, all = need(end + 256).fill(RUBBISH, mem, end + 256), pixels = new Uint8Array(size);
     for (let at = 0; at < size; at += part) {

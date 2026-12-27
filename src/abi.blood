@@ -20,8 +20,8 @@ priv fn code(e: FrameError) -> u32 {
 }
 
 @export("hb_frame_info")
-pub fn abi_frame_info(mut f: Decoder, data: [u8], reduce: u32, mut info: [u32]) -> u32 {
-    try { frame_info(mut f, data, reduce.to_u64(), mut info)?; 0u32 } catch { e => code(e) }
+pub fn abi_frame_info(mut f: Decoder, data: [u8], reduce: u32, mut info: [u32], rgb: u32) -> u32 {
+    try { frame_info(mut f, data, reduce.to_u64(), rgb != 0, mut info)?; 0u32 } catch { e => code(e) }
 }
 
 @export("hb_window")

@@ -39,6 +39,9 @@ priv struct Header {
     order: u64
     colour: u64
     levels: u64
+    /// 1 if the second and third component have half the width, and the same for the height.
+    half_w: u64
+    half_h: u64
     xcb: u64
     ycb: u64
     causal: u64
@@ -55,11 +58,16 @@ priv struct Header {
     ends: [u32; 33]
 }
 
+/// One resolution of `comps` components of one size, of which `from` is the first. If colour is subsampled, there is a second set of levels, for the
+/// colour alone, behind that for the brightness. What belongs to a level counts its own components.
 @derive(Copy)
 @repr(C)
 priv struct Level {
     /// Upper bounds for samples of 16 bits, in each band so far, and `peak` in the finished rows, or just the last one of LL.
     top: [u32; 4]
+    r: u64
+    from: u64
+    comps: u64
     w: u64
     h: u64
     rows: u64
@@ -68,7 +76,7 @@ priv struct Level {
     across: u64
     down: u64
     table: u64
-    /// In words of scratch memory. LL stands alone, so there `bank` leads to the next component.
+    /// In words of scratch memory. The bands of a component follow each other, `bank` words apart, and then come those of the next.
     bands: u64
     stride: u64
     bank: u64
@@ -85,7 +93,7 @@ pub struct Decoder {
     priv blocks: Workspace
     priv hd: Header
     priv levels: [Level; 33]
-    /// Per resolution, component and high band. Bit `q` is set if row `q` of quads in the current blocks has anything but zeros. Not a part of
+    /// Per level, component and high band. Bit `q` is set if row `q` of quads in the current blocks has anything but zeros. Not a part of
     /// `Level`, where clearing it for every frame would cost a call out of WebAssembly per resolution.
     priv nz: [u32; 396]
     priv top: u64
@@ -105,9 +113,14 @@ pub struct Decoder {
     priv need: u64
     priv need_narrow: u64
     priv part: u64
-    priv blocks_each: u64
-    priv rings_each: u64
-    priv bands_each: u64
+    /// How many levels there are.
+    priv count: u64
+    priv rings_all: u64
+    priv bands_all: u64
+    /// 1 if the components are to be turned from YCbCr into RGB.
+    priv rgb: u64
+    /// 1 if rows are not packed as they come out of the wavelet, see `full_rows`.
+    priv mixed: u64
     priv first: u64
     priv next: u64
     /// 0 no frame, or a failed one, 1 header read, 2 packets read.
@@ -120,8 +133,8 @@ pub struct Decoder {
     priv pkt_i: u64
     priv req_off: u64
     priv batch_bytes: u64
-    priv cur_r: u64
-    priv cur_c: u64
+    priv cur_l: u64
+    priv cur_j: u64
     priv cur_b: u64
     priv cur_x: u64
     priv in_part_hdr: u32
@@ -207,8 +220,12 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
                 if (be32(b, 10) | be32(b, 14) | be32(b, 26) | be32(b, 30)) != 0 { fail .Unsupported }
                 if be32(b, 18) < hd.w || be32(b, 22) < hd.h { fail .Unsupported }
                 if b.len() < 36 + 3 * hd.comps { fail .Damaged }
+                let colour = if hd.comps == 3 { be16(b, 40) } else { 0x0101 }
+                if ((colour - 0x0101) & ~0x0101) != 0 { fail .Unsupported }
+                hd.half_w = (colour >> 8) - 1
+                hd.half_h = (colour & 255) - 1
                 for c in 0u64..hd.comps {
-                    if b[36 + 3 * c] != b[36] || be16(b, 37 + 3 * c) != 0x0101 { fail .Unsupported }
+                    if b[36 + 3 * c] != b[36] || be16(b, 37 + 3 * c) != (if c == 0 { 0x0101 } else { colour }) { fail .Unsupported }
                 }
                 hd.depth = (b[36].to_u64() & 127) + 1
                 hd.signed = b[36].to_u64() >> 7
@@ -264,7 +281,10 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
         at = end
     }
     if seen != 7 { fail .Damaged }
-    if hd.colour == 1 && hd.comps < 3 { fail .Damaged }
+    let halved = (hd.half_w | hd.half_h) != 0
+    if hd.colour == 1 && (hd.comps < 3 || halved) { fail .Damaged }
+    // Both sets of levels share the room for 33.
+    if halved && hd.levels > 15 { fail .Unsupported }
     for c in 0u64..hd.comps {
         if hd.exact[c].to_u64() != hd.reversible || hd.given[c].to_u64() < 3 * hd.levels + 1 { fail .Damaged }
     }
@@ -272,14 +292,16 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
     at
 }
 
-/// Bands are LL, HL, LH and HH, in this order.
+/// Of component `c` at resolution `r`.
 @inline(never) @overflow(wrap)
-priv fn band_size(hd: Header, r: u64, b: u64) -> (u64, u64) {
+priv fn size_of(hd: Header, c: u64, r: u64) -> (u64, u64) {
     let n = hd.levels - r
-    let (w, h) = (shrink(hd.w, n), shrink(hd.h, n))
-    if r == 0 { return (w, h) }
-    let (lw, lh) = (shrink(hd.w, n + 1), shrink(hd.h, n + 1))
-    (if (b & 1) != 0 { w - lw } else { lw }, if (b & 2) != 0 { h - lh } else { lh })
+    if c == 0 { (shrink(hd.w, n), shrink(hd.h, n)) } else { (shrink(hd.w, n + hd.half_w), shrink(hd.h, n + hd.half_h)) }
+}
+/// Bands are LL, HL, LH and HH, in this order.
+@inline(always) @overflow(wrap)
+priv fn band_size(w: u64, h: u64, r: u64, b: u64) -> (u64, u64) {
+    if r == 0 { (w, h) } else { ((w + 1 - (b & 1)) >> 1, (h + 1 - (b >> 1)) >> 1) }
 }
 
 @inline(never) @overflow(wrap)
@@ -294,12 +316,16 @@ priv fn precinct(hd: Header, r: u64, shift: u64) -> u64 { ((hd.precincts[r].to_u
 /// out only get their part of the table: some of their packets may be in the way.
 @inline(never) @overflow(wrap)
 priv fn lay_out(mut f: Decoder) {
-    let levels = f.hd.levels
-    let turn: u64 = if f.hd.reversible == 1 { 4 } else { 6 }
-    let (table, rings, bands, tree, packed) = (0u64, 0u64, 0u64, 0u64, 0u64)
-    for r in 0u64..levels + 1 {
-        let (w, h) = (shrink(f.hd.w, levels - r), shrink(f.hd.h, levels - r))
-        let (lw, lh) = band_size(f.hd, r, 0)
+    let (levels, exact, halved) = (f.hd.levels, f.hd.reversible == 1, (f.hd.half_w | f.hd.half_h) != 0)
+    let turn: u64 = if exact { 4 } else { 6 }
+    let (table, low, rings, bands, tree, packed) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    f.count = if halved { 2 * levels + 2 } else { levels + 1 }
+    for l in 0u64..f.count {
+        let r = if l > levels { l - levels - 1 } else { l }
+        let (from, comps) = if !halved { (0u64, f.hd.comps) } else if l == r { (0u64, 1u64) } else { (1u64, 2u64) }
+        let bands_each: u64 = if r == 0 { 1 } else { 3 }
+        let (w, h) = size_of(f.hd, from, r)
+        let (lw, lh) = band_size(w, h, r, 0)
         let (sx, sy) = (precinct(f.hd, r, 0), precinct(f.hd, r, 4))
         let (xcb, ycb) = (std.num.min(f.hd.xcb, sx), std.num.min(f.hd.ycb, sy))
         let (across, down) = (shrink(lw, xcb), shrink(lh, ycb))
@@ -307,52 +333,51 @@ priv fn lay_out(mut f: Decoder) {
         let stride = (lw + f.hd.spill + 9) & ~7u64
         let bank = stride * ((std.num.min(1u64 << ycb, lh) + 1) & ~1u64)
         // Two mirrored samples here too, and `SHIFT` words that `row97` writes before the next row.
-        let pitch = (w + 21) & ~15u64
-        f.levels[r] = Level {
-            top: [0; 4], w, h, rows: lh, xcb, ycb, across, down, table, bands, stride, bank, done: 0, loaded: 0, ring: Ring { at: rings, pitch, turn: if r == 0 { 1 } else { turn } }, peak: 0, skipped: [0; 4],
+        let ring = Ring { at: rings, pitch: (w + 21) & ~15u64, turn: if r == 0 { 1 } else { turn } }
+        f.levels[l] = Level {
+            top: [0; 4], r, from, comps, w, h, rows: if r > f.top { 0 } else { lh }, xcb, ycb, across, down, table, bands: if r == 0 { low } else { bands }, stride, bank, done: 0, loaded: 0, ring, peak: 0, skipped: [0; 4],
         }
-        table += across * down * (if r == 0 { 1 } else { 3 })
+        table += comps * bands_each * across * down
         let (px, py) = (std.num.min(across, 1u64 << (sx - xcb)), std.num.min(down, 1u64 << (sy - ycb)))
         tree = std.num.max(tree, tree_size(px, py))
         if r > f.top { continue }
         packed = std.num.max(packed, px * py)
-        rings += pitch * (if r == 0 { 1 } else { turn })
-        if r > 0 { bands += 3 * bank }
-        if f.hd.reversible == 1 { continue }
+        rings += comps * ring_size(ring)
+        if r == 0 { low += comps * bank } else { bands += comps * bands_each * bank }
+        if exact { continue }
         let (first, last) = if r == 0 { (0u64, 0u64) } else { (1u64, 3u64) }
-        for c in 0u64..f.hd.comps {
-            for b in first..last + 1 { f.steps[(c * 33 + r) * 4 + b] = step_size(f.hd, f.top, c, r, b) }
+        for j in 0u64..comps {
+            for b in first..last + 1 { f.steps[(j * 33 + l) * 4 + b] = step_size(f.hd, f.top, from + j, r, b) }
         }
     }
-    let comps = f.hd.comps
-    f.blocks_each = table
     // A packet header that the window cuts off is read again from its start, so the window has to hold the longest one there can be. For a
     // block that is 150 bits, or 20 bytes with stuffing, and there are three bands. Real ones take two to four bytes.
     f.part = if 64 * packed > STAGE_WINDOW { 0xffffffff } else { STAGE_WINDOW }
     // Rows of samples have to lie at multiples of 16 bytes to be fast, see `SHIFT`.
-    f.low = (comps * table * ENTRY + 3) & ~3u64
-    f.rings = f.low + comps * f.levels[0].bank
+    f.low = (table * ENTRY + 3) & ~3u64
+    f.rings = f.low + low
+    f.mixed = if halved { 1 } else { f.rgb }
     // The block decoder wants a whole row of room after the start of a block, and the wavelet a little more. The last 66 words are for requests.
-    let tail = f.levels[f.top].ring.pitch + 98
-    let end = f.rings + comps * (rings + bands) + tail
-    f.need = std.num.max(end, f.low + tree + 66)
+    // `full_rows` needs three rows, but may use that room too: no block is decoded between filling them and handing them out.
+    let tail = f.levels[f.top].ring.pitch + 98 + 2 * f.mixed * full_pitch(f)
+    f.need = std.num.max(f.rings + rings + bands + tail, f.low + tree + 66)
     // Samples of 16 bits have to start at an even place, and blocks one wide do not.
     f.narrow = if f.top == 0 || f.hd.spill == 7 { 0 } else { 1 }
     f.narrow_rings = f.narrow * f.hd.reversible
     // So far these count samples, and the first band and ring start at 0.
-    f.rings_each = rings >> f.narrow_rings
-    f.bands_each = bands >> f.narrow
-    let from = f.rings + comps * f.rings_each
-    f.need_narrow = std.num.max(from + comps * f.bands_each + tail, f.low + tree + 66)
-    for r in 0u64..f.top + 1 {
-        let v = f.levels[r]
-        f.levels[r].ring.at = f.rings + (v.ring.at >> f.narrow_rings) + (if f.hd.reversible == 1 { 0 } else { SHIFT })
-        f.levels[r].ring.pitch = v.ring.pitch >> f.narrow_rings
+    f.rings_all = rings >> f.narrow_rings
+    f.bands_all = bands >> f.narrow
+    let from = f.rings + f.rings_all
+    f.need_narrow = std.num.max(from + f.bands_all + tail, f.low + tree + 66)
+    for l in 0u64..f.count {
+        let v = f.levels[l]
+        f.levels[l].ring.at = f.rings + (v.ring.at >> f.narrow_rings) + (if exact { 0 } else { SHIFT })
+        f.levels[l].ring.pitch = v.ring.pitch >> f.narrow_rings
         // LL holds the image's offset, so it always gets 32 bits.
-        if r == 0 { f.levels[0].bands = f.low; continue }
-        f.levels[r].bands = from + (v.bands >> f.narrow)
-        f.levels[r].stride = v.stride >> f.narrow
-        f.levels[r].bank = v.bank >> f.narrow
+        if v.r == 0 { f.levels[l].bands = f.low + v.bands; continue }
+        f.levels[l].bands = from + (v.bands >> f.narrow)
+        f.levels[l].stride = v.stride >> f.narrow
+        f.levels[l].bank = v.bank >> f.narrow
     }
     if f.reals[0] == 0.0 {
         f.reals = REALS
@@ -455,12 +480,15 @@ priv struct Part { at: u64, end: u64 }
 
 /// The bodies may lie beyond the end of the data: then `p` does too.
 @overflow(wrap)
-priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut m: [u32]) fails { FrameError } {
+priv fn packet(mut f: Decoder, d: [u8], mut p: Part, l: u64, c: u64, px: u64, py: u64, mut m: [u32]) fails { FrameError } {
     let (at, end) = (p.at, p.end)
+    let v = f.levels[l]
+    let r = v.r
     let (base, total) = (f.base, f.total)
     let win_end = base + d.len()
     // If the window ends in this header, the packet starts again with a window from here.
     f.req_off = at
+    if at > total { fail .Short }
     if at < base { fail .NeedData }
     // Neither marker can be mistaken for a packet header, where a byte of 0xff is never followed by one above 0x7f.
     if (f.hd.style & 2) != 0 && at + 2 <= total {
@@ -472,15 +500,14 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut
     let there = bits(mut rd, d, 1) != 0
     if rd.failed { fail why }
     let halves: u64 = if r == 0 { 0 } else { 1 }
-    let (xcb, ycb) = (f.levels[r].xcb, f.levels[r].ycb)
+    let (xcb, ycb) = (v.xcb, v.ycb)
     let (sx, sy) = (precinct(f.hd, r, 0), precinct(f.hd, r, 4))
-    let across = shrink(f.levels[r].w, sx + halves)
-    let (x0, y0) = ((k % across) << (sx - xcb), (k / across) << (sy - ycb))
+    let (x0, y0) = (px << (sx - xcb), py << (sy - ycb))
     let mlen = m.len()
     // First the header, then the places of the bodies, which follow it.
     for bodies in 0u64..2 {
         for b in halves..3 * halves + 1 {
-            let (bw, bh) = band_size(f.hd, r, b)
+            let (bw, bh) = band_size(v.w, v.h, r, b)
             let (tx, ty) = (shrink(bw, xcb), shrink(bh, ycb))
             if x0 >= tx || y0 >= ty { continue }
             let (nx, ny) = (std.num.min(1u64 << (sx - xcb), tx - x0), std.num.min(1u64 << (sy - ycb), ty - y0))
@@ -489,7 +516,7 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, r: u64, c: u64, k: u64, mut
             let most = planes_of(f.hd, c, r, b)
             for y in 0u64..ny {
                 for x in 0u64..nx {
-                    let e = (c * f.blocks_each + f.levels[r].table + ((b - halves) * f.levels[r].down + y0 + y) * f.levels[r].across + x0 + x) * ENTRY
+                    let e = (v.table + ((band_of(v, c - v.from, b) * v.down + y0 + y) * v.across) + x0 + x) * ENTRY
                     if bodies != 0 {
                         m[e] = (at & 0xffffffff).to_u32()
                         at += (m[e + 1] & 0xffff).to_u64() + (m[e + 1] >> 16).to_u64()
@@ -584,10 +611,11 @@ priv fn read_packets(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError }
         let inner0 = if outer == so { si } else { 0u64 }
         for inner in inner0..(if by_component { count } else { 1 }) {
             let r = if by_component { inner } else { outer }
-            if r > f.top && outer + 1 == comps { return }
+            if r > f.top && outer + 1 == comps { break }
             let (ppx, ppy) = ((f.hd.precincts[r] & 15).to_u64(), (f.hd.precincts[r] >> 4).to_u64())
             let n = count - 1 - r
-            let precincts = shrink(shrink(f.hd.w, n), ppx) * shrink(shrink(f.hd.h, n), ppy)
+            let wide = shrink(shrink(f.hd.w, n), ppx)
+            let precincts = wide * shrink(shrink(f.hd.h, n), ppy)
             // Position before resolution: only simple when there is one position.
             if by_component && precincts != 1 { fail .Unsupported }
             let each = if by_component { 1 } else { precincts * comps }
@@ -596,26 +624,40 @@ priv fn read_packets(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError }
                 let (c, k) = if by_component { (outer, 0u64) }
                     else if f.hd.order == 2 { (i % comps, i / comps) }
                     else { (i / precincts, i % precincts) }
-                f.pkt_outer = outer; f.pkt_inner = inner; f.pkt_i = i
-                try {
-                    while p.at >= p.end || f.in_part_hdr != 0 { next_part(mut f, mut p, d)? }
-                    packet(mut f, d, mut p, r, c, k, mut m)?
-                } catch {
-                    FrameError.NeedData => { f.pkt_at = p.at; f.pkt_end = p.end; fail .NeedData }
-                    _ => ?
+                let (l, x, y, there) = (r, k % wide, k / wide, true)
+                if c > 0 {
+                    // Subsampled colour has a precinct for every second one of the brightness.
+                    there = ((x & f.hd.half_w) | (y & f.hd.half_h)) == 0
+                    x = x >> f.hd.half_w
+                    y = y >> f.hd.half_h
+                    l += f.count - count
+                }
+                if there {
+                    f.pkt_outer = outer; f.pkt_inner = inner; f.pkt_i = i
+                    try {
+                        while p.at >= p.end || f.in_part_hdr != 0 { next_part(mut f, mut p, d)? }
+                        packet(mut f, d, mut p, l, c, x, y, mut m)?
+                    } catch {
+                        FrameError.NeedData => { f.pkt_at = p.at; f.pkt_end = p.end; fail .NeedData }
+                        _ => ?
+                    }
                 }
                 // Known before its last bytes are there.
                 if i + 1 == each && (!by_component || c + 1 == comps) { f.hd.ends[r] = std.num.min(p.at, 0xffffffff).to_u32() }
-                if p.at > f.total { fail .Short }
             }
         }
     }
+    if p.at > f.total { fail .Short }
 }
 
+/// The number of a band among those of its level.
 @inline(always) @overflow(wrap)
-priv fn band_row(f: Decoder, c: u64, r: u64, y: u64) -> u64 {
-    f.levels[r].bands + c * (if r == 0 { f.levels[0].bank } else { f.bands_each }) + (y & ((1u64 << f.levels[r].ycb) - 1)) * f.levels[r].stride
-}
+priv fn band_of(v: Level, j: u64, b: u64) -> u64 { if v.r == 0 { j } else { 3 * j + b - 1 } }
+@inline(always) @overflow(wrap)
+priv fn band_row(v: Level, band: u64, y: u64) -> u64 { v.bands + band * v.bank + (y & ((1u64 << v.ycb) - 1)) * v.stride }
+/// From the ring of one component to that of the next.
+@inline(always) @overflow(wrap)
+priv fn ring_size(o: Ring) -> u64 { o.turn * o.pitch }
 
 /// From the end down, so that nothing is overwritten before it has moved.
 @inline(never) @overflow(wrap)
@@ -624,8 +666,7 @@ priv fn widen_all(mut f: Decoder, mut m: [u32]) fails { FrameError } {
         f.need_widen = 1
         fail .NeedRoom
     }
-    let (rings, bands) = (f.hd.comps * f.rings_each, f.hd.comps * f.bands_each)
-    let (from, count) = if f.narrow_rings != 0 { (f.rings, rings + bands) } else { (f.rings + rings, bands) }
+    let (from, count) = if f.narrow_rings != 0 { (f.rings, f.rings_all + f.bands_all) } else { (f.rings + f.rings_all, f.bands_all) }
     let x = (2 * count + 7) & ~7u64
     while x > 0 {
         x -= 8
@@ -638,17 +679,17 @@ priv fn widen_all(mut f: Decoder, mut m: [u32]) fails { FrameError } {
 @overflow(wrap)
 priv fn spread(mut f: Decoder, from: u64) {
     let by = f.narrow_rings
-    for r in 0u64..f.top + 1 {
-        let v = f.levels[r]
-        f.levels[r].ring.at = (v.ring.at << by) - from * by
-        f.levels[r].ring.pitch = v.ring.pitch << by
-        if r == 0 { continue }
-        f.levels[r].bands = 2 * v.bands - from
-        f.levels[r].stride = 2 * v.stride
-        f.levels[r].bank = 2 * v.bank
+    for l in 0u64..f.count {
+        let v = f.levels[l]
+        f.levels[l].ring.at = (v.ring.at << by) - from * by
+        f.levels[l].ring.pitch = v.ring.pitch << by
+        if v.r == 0 { continue }
+        f.levels[l].bands = 2 * v.bands - from
+        f.levels[l].stride = 2 * v.stride
+        f.levels[l].bank = 2 * v.bank
     }
-    f.rings_each = f.rings_each << by
-    f.bands_each = 2 * f.bands_each
+    f.rings_all = f.rings_all << by
+    f.bands_all = 2 * f.bands_all
     f.narrow = 0
     f.narrow_rings = 0
 }
@@ -669,9 +710,9 @@ priv fn flush_ready(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
         let status = f.list[i * BLOCK_WORDS + 11]
         if (status & 0xff) == 4 { f.over = 1 } else if (status & 0xff) != 0 { fail .Damaged }
         let o = f.owner[i].to_u64()
-        let (r, c, b) = (o >> 4, (o >> 2) & 3, o & 3)
-        f.levels[r].top[b] = std.num.max(f.levels[r].top[b], status >> 8)
-        if b > 0 { f.nz[r * 12 + c * 3 + (b - 1)] |= f.blocks.row_nz[i] }
+        let (l, j, b) = (o >> 4, (o >> 2) & 3, o & 3)
+        f.levels[l].top[b] = std.num.max(f.levels[l].top[b], status >> 8)
+        if b > 0 { f.nz[l * 12 + j * 3 + (b - 1)] |= f.blocks.row_nz[i] }
     }
 }
 
@@ -712,30 +753,31 @@ priv fn flush(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
 }
 
 @inline(never)
-priv fn is_dry(f: Decoder, r: u64) -> bool { f.levels[r].done == f.levels[r].loaded && f.levels[r].loaded < f.levels[r].rows }
+priv fn is_dry(f: Decoder, l: u64) -> bool { f.levels[l].done == f.levels[l].loaded && f.levels[l].loaded < f.levels[l].rows }
 
 @inline(never) @overflow(wrap)
 priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
     let windowed = f.base != 0 || d.len() < f.total
     // After a request it goes on where that was made.
-    let (r0, c0, b0, x0) = if f.resuming != 0 { (f.cur_r, f.cur_c, f.cur_b, f.cur_x) } else { (0u64, 0u64, 0u64, 0u64) }
-    for r in r0..f.top + 1 {
-        if !is_dry(f, r) { continue }
-        if r > r0 { for k in 0u64..3 { std.simd.u32x4.store_slice(v4(0), mut f.nz, r * 12 + 4 * k) } }
-        let v = f.levels[r]
+    let (l0, j0, b0, x0) = if f.resuming != 0 { (f.cur_l, f.cur_j, f.cur_b, f.cur_x) } else { (0u64, 0u64, 0u64, 0u64) }
+    for l in l0..f.count {
+        if !is_dry(f, l) { continue }
+        if l > l0 { for k in 0u64..3 { std.simd.u32x4.store_slice(v4(0), mut f.nz, l * 12 + 4 * k) } }
+        let v = f.levels[l]
+        let r = v.r
         let halves: u64 = if r == 0 { 0 } else { 1 }
         let n = f.narrow * halves
-        for c in c0..f.hd.comps {
+        for j in j0..v.comps {
             for b in std.num.max(b0, halves)..3 * halves + 1 {
-                let (bw, bh) = band_size(f.hd, r, b)
+                let (bw, bh) = band_size(v.w, v.h, r, b)
                 if v.loaded >= bh { continue }
                 let ch = std.num.min(1u64 << v.ycb, bh - v.loaded)
-                let most = planes_of(f.hd, c, r, b)
+                let most = planes_of(f.hd, v.from + j, r, b)
                 let down = if f.hd.reversible == 1 { 31 - most } else { spare_bits(most) }
                 // In samples.
-                let start = (band_row(f, c, r, v.loaded) + (b - halves) * v.bank) << n
+                let start = band_row(v, band_of(v, j, b), v.loaded) << n
                 for x in x0..shrink(bw, v.xcb) {
-                    let e = (c * f.blocks_each + v.table + ((b - halves) * v.down + (v.loaded >> v.ycb)) * v.across + x) * ENTRY
+                    let e = (v.table + (band_of(v, j, b) * v.down + (v.loaded >> v.ycb)) * v.across + x) * ENTRY
                     let cw = std.num.min(1u64 << v.xcb, bw - (x << v.xcb))
                     let to = start + (x << v.xcb)
                     if m[e + 2] == 0 {
@@ -749,7 +791,7 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
                     }
                     let blen = (m[e + 1] & 0xffff).to_u64() + (m[e + 1] >> 16).to_u64()
                     if windowed && f.queued > 0 && f.batch_bytes + blen > STAGE_WINDOW {
-                        f.cur_r = r; f.cur_c = c; f.cur_b = b; f.cur_x = x
+                        f.cur_l = l; f.cur_j = j; f.cur_b = b; f.cur_x = x
                         flush(mut f, d, mut m)?
                         if f.over != 0 { return }
                     }
@@ -758,11 +800,11 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
                         (f.hd.causal + 2 * n).to_u32(), to.to_u32(), (v.stride << n).to_u32(), down.to_u32(),
                     ]
                     for i in 0u64..11 { f.list[f.queued * BLOCK_WORDS + i] = entry[i] }
-                    f.owner[f.queued] = ((r << 4) | (c << 2) | b).to_u16()
+                    f.owner[f.queued] = ((l << 4) | (j << 2) | b).to_u16()
                     f.queued += 1
                     f.batch_bytes += blen
                     if f.queued == BATCH {
-                        f.cur_r = r; f.cur_c = c; f.cur_b = b; f.cur_x = x + 1
+                        f.cur_l = l; f.cur_j = j; f.cur_b = b; f.cur_x = x + 1
                         flush(mut f, d, mut m)?
                         if f.over != 0 { return }
                     }
@@ -771,9 +813,9 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
             }
             b0 = 0
         }
-        c0 = 0
+        j0 = 0
     }
-    f.cur_r = f.top + 1
+    f.cur_l = f.count
     flush(mut f, d, mut m)?
     f.resuming = 0
 }
@@ -787,7 +829,7 @@ priv fn refill(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
         widen_all(mut f, mut m)?
         load_blocks(mut f, d, mut m)?
     }
-    for r in 0u64..f.top + 1 { if is_dry(f, r) { f.levels[r].loaded += 1u64 << f.levels[r].ycb } }
+    for l in 0u64..f.count { if is_dry(f, l) { f.levels[l].loaded += 1u64 << f.levels[l].ycb } }
 }
 
 @inline(never) @overflow(wrap)
@@ -810,93 +852,138 @@ priv fn peak_of(m: [u32], at: u64, w: u64) -> u32 {
 }
 
 @inline(never) @overflow(wrap)
-priv fn measure(f: Decoder, m: [u32], r: u64, k: u64) -> u32 {
-    let peak: u32 = 0
-    for c in 0u64..f.hd.comps { peak = std.num.max(peak, peak_of(m, row_at(f.levels[r].ring, k) + c * f.rings_each, f.levels[r].w)) }
+priv fn measure(f: Decoder, m: [u32], l: u64, k: u64) -> u32 {
+    let (v, peak) = (f.levels[l], 0u32)
+    for j in 0u64..v.comps { peak = std.num.max(peak, peak_of(m, row_at(v.ring, k) + j * ring_size(v.ring), v.w)) }
     peak
 }
 
 /// Adding a constant to LL adds the same to every sample of the image, exactly, because the 5/3 steps round down. Images stored in 16
 /// unsigned bits rarely fill them, and then lie far from zero: without the middle of their range they fit samples of 16 bits.
 @overflow(wrap)
-priv fn low_row(mut f: Decoder, d: [u8], mut m: [u32], y: u64) fails { FrameError } {
-    f.levels[0].done = y
-    if is_dry(f, 0) { refill(mut f, d, mut m)? }
-    let w = f.levels[0].w
+priv fn low_row(mut f: Decoder, d: [u8], mut m: [u32], l: u64, y: u64) fails { FrameError } {
+    f.levels[l].done = y
+    if is_dry(f, l) { refill(mut f, d, mut m)? }
+    let v = f.levels[l]
     if f.hd.reversible == 0 {
-        for c in 0u64..f.hd.comps { fetch97(mut m, band_row(f, c, 0, y), f.levels[0].ring.at + c * f.rings_each, w, f.steps[c * 132]) }
+        for j in 0u64..v.comps { fetch97(mut m, band_row(v, j, y), v.ring.at + j * v.ring.pitch, v.w, f.steps[(j * 33 + l) * 4]) }
         return
     }
-    // The first row of blocks decides on the middle. The colour transform would not keep it.
+    // The first row of blocks decides on the middle. No colour transform would keep it, and subsampled colour has another one.
     let (lo, hi) = (0x7fffffffi32, -0x7fffffffi32)
-    for i in y..(if y == 0 { std.num.min(f.levels[0].loaded, f.levels[0].h) } else { y + 1 }) {
-        for c in 0u64..f.hd.comps {
-            let from = band_row(f, c, 0, i)
-            for x in 0u64..w {
-                let v = m[from + x].to_i32()
-                lo = std.num.min(lo, v)
-                hi = std.num.max(hi, v)
+    for i in y..(if y == 0 { std.num.min(v.loaded, v.h) } else { y + 1 }) {
+        for j in 0u64..v.comps {
+            let row = band_row(v, j, i)
+            for x in 0u64..v.w {
+                let s = m[row + x].to_i32()
+                lo = std.num.min(lo, s)
+                hi = std.num.max(hi, s)
             }
         }
     }
-    if y == 0 && f.narrow != 0 && f.hd.colour == 0 { f.middle = std.num.max(std.num.min((lo + hi) >> 1, 32767), -32768) }
+    if y == 0 && f.narrow != 0 && f.hd.colour == 0 && f.mixed == 0 { f.middle = std.num.max(std.num.min((lo + hi) >> 1, 32767), -32768) }
     let mid = f.middle
-    f.levels[0].peak = std.num.max(hi - mid, mid - lo).to_u32()
-    if f.narrow != 0 && f.levels[0].peak > 32767 { widen_all(mut f, mut m)? }
-    for c in 0u64..f.hd.comps {
-        let (from, to) = (band_row(f, c, 0, y), f.levels[0].ring.at + c * f.rings_each)
-        for x in 0u64..w { put(mut m, to, x, m[from + x].to_i32() - mid, f.narrow != 0) }
+    f.levels[l].peak = std.num.max(hi - mid, mid - lo).to_u32()
+    if f.narrow != 0 && f.levels[l].peak > 32767 { widen_all(mut f, mut m)? }
+    let ring = f.levels[l].ring
+    for j in 0u64..v.comps {
+        let (row, to) = (band_row(v, j, y), ring.at + j * ring.pitch)
+        for x in 0u64..v.w { put(mut m, to, x, m[row + x].to_i32() - mid, f.narrow != 0) }
     }
 }
 
 @inline(always) @overflow(wrap)
-priv fn is_behind(f: Decoder, r: u64, y: u64) -> bool { f.levels[r].done <= (y + (if f.hd.reversible == 1 { 1u64 } else { 3 })) >> 1 }
+priv fn is_behind(f: Decoder, l: u64, y: u64) -> bool { f.levels[l].done <= (y + (if f.hd.reversible == 1 { 1u64 } else { 3 })) >> 1 }
 
 @overflow(wrap)
-priv fn finish(mut f: Decoder, d: [u8], mut m: [u32], r: u64, y: u64) fails { FrameError } {
-    if r == 0 {
-        low_row(mut f, d, mut m, y)?
+priv fn finish(mut f: Decoder, d: [u8], mut m: [u32], l: u64, y: u64) fails { FrameError } {
+    if f.levels[l].r == 0 {
+        low_row(mut f, d, mut m, l, y)?
         return
     }
-    while is_behind(f, r, y) { step(mut f, d, mut m, r)? }
+    while is_behind(f, l, y) { step(mut f, d, mut m, l)? }
 }
 
 @overflow(wrap)
-priv fn step(mut f: Decoder, d: [u8], mut m: [u32], r: u64) fails { FrameError } {
-    let k = f.levels[r].done
-    if k < f.levels[r].rows {
-        if r == 1 || is_behind(f, r - 1, k) { finish(mut f, d, mut m, r - 1, k)? }
-        if k == f.levels[r].loaded { refill(mut f, d, mut m)? }
+priv fn step(mut f: Decoder, d: [u8], mut m: [u32], l: u64) fails { FrameError } {
+    let k = f.levels[l].done
+    if k < f.levels[l].rows {
+        if f.levels[l].r == 1 || is_behind(f, l - 1, k) { finish(mut f, d, mut m, l - 1, k)? }
+        if k == f.levels[l].loaded { refill(mut f, d, mut m)? }
         if f.narrow_rings != 0 {
             // A sum of two samples of HL, or of two of LH and HH combined, must fit, and so must every result: at most the sum of all four
             // bands. The colour transform adds up three of those. Upper bounds usually settle it. Otherwise row `k` below is measured. The one before
             // it goes into this step too, but passed the last one with the same bands or less, and the only row made of both takes half of each.
-            let t = f.levels[r].top
+            let t = f.levels[l].top
             let bands = t[1] + t[2] + t[3] + 8
-            let most: u32 = if r == f.top && f.hd.colour == 1 { 10000 } else { 32767 }
-            let all = f.levels[r - 1].peak + bands
-            if all > most && r > 1 { all = measure(f, m, r - 1, k) + bands }
+            let most: u32 = if l == f.top && f.hd.colour == 1 { 10000 } else { 32767 }
+            let all = f.levels[l - 1].peak + bands
+            if all > most && f.levels[l].r > 1 { all = measure(f, m, l - 1, k) + bands }
             if t[1] > 16000 || t[2] + t[3] > 16000 || all > most { widen_all(mut f, mut m)? }
-            f.levels[r].peak = std.num.max(f.levels[r].peak, all)
+            f.levels[l].peak = std.num.max(f.levels[l].peak, all)
         }
     }
-    let (w, h, n) = (f.levels[r].w, f.levels[r].h, f.narrow != 0)
-    let v = f.levels[r]
-    let (low, high) = (row_at(f.levels[r - 1].ring, k), band_row(f, 0, r, k))
-    let line = ((k & ((1u64 << f.levels[r].ycb) - 1)) >> 1).to_u32()
-    for c in 0u64..f.hd.comps {
-        let (low, high, ring) = (low + c * f.rings_each, high + c * f.bands_each, Ring { at: v.ring.at + c * f.rings_each, pitch: v.ring.pitch, turn: v.ring.turn })
-        let i = r * 12 + c * 3
+    let (v, below, n) = (f.levels[l], f.levels[l - 1].ring, f.narrow != 0)
+    let (low, high, ring) = (row_at(below, k), band_row(v, 0, k), v.ring)
+    let line = ((k & ((1u64 << v.ycb) - 1)) >> 1).to_u32()
+    for j in 0u64..v.comps {
+        let i = l * 12 + j * 3
         let full = if line < 32 { ((f.nz[i] >> line) & 1) | (((f.nz[i + 1] >> line) & 1) << 1) | (((f.nz[i + 2] >> line) & 1) << 2) } else { 7u32 }
         if f.hd.reversible == 1 {
-            step53(mut m, low, high, v.bank, ring, k, w, h, n, full)
+            step53(mut m, low, high, v.bank, ring, k, v.w, v.h, n, full)
         } else {
-            let s = (c * 33 + r) * 4
-            let skipped = step97(mut m, low, high, v.bank, ring, k, w, h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], f.reals, n, full, f.levels[r].skipped[c] != 0)
-            f.levels[r].skipped[c] = if skipped { 1 } else { 0 }
+            let s = (j * 33 + l) * 4
+            let skipped = step97(mut m, low, high, v.bank, ring, k, v.w, v.h, [0.0, f.steps[s + 1], f.steps[s + 2], f.steps[s + 3]], f.reals, n, full, f.levels[l].skipped[j] != 0)
+            f.levels[l].skipped[j] = if skipped { 1 } else { 0 }
         }
+        low += ring_size(below)
+        high += 3 * v.bank
+        ring.at += ring_size(ring)
     }
-    f.levels[r].done = k + 1
+    f.levels[l].done = k + 1
+}
+
+@inline(always) @overflow(wrap)
+priv fn full_pitch(f: Decoder) -> u64 { (f.levels[f.top].w + 15) & ~15u64 }
+/// For what `pack` does not take as it is: subsampled colour, and integers to be turned into RGB, for which they become floats. `at` says where the
+/// rows to be packed are then. Colour is repeated, not interpolated: a decoder should not make up samples.
+@inline(never) @overflow(wrap)
+priv fn full_rows(mut f: Decoder, d: [u8], mut m: [u32], mut at: [u64; 4], y: u64) fails { FrameError } {
+    let own = f.top + f.count - f.hd.levels - 1
+    if own > f.top { finish(mut f, d, mut m, own, y >> f.hd.half_h)? }
+    let (w, pitch, n) = (f.levels[f.top].w, full_pitch(f), f.narrow_rings)
+    for c in 0u64..3 {
+        let (l, half_w, half_h) = if c == 0 { (f.top, 0u64, 0u64) } else { (own, f.hd.half_w, f.hd.half_h) }
+        let ring = f.levels[l].ring
+        let (from, to) = (row_at(ring, y >> half_h) + (c - f.levels[l].from) * ring_size(ring), f.rings + f.rings_all + f.bands_all + c * pitch)
+        if half_w != 0 {
+            // Samples of 16 bits go into the second half, from where they can grow into floats.
+            let half = to + ((n * pitch) >> 1)
+            grow(mut m, from, half, pitch >> (3 + n), n)
+            from = half
+        }
+        if f.rgb != 0 && f.hd.reversible == 1 {
+            if n != 0 { grow(mut m, from, to, pitch >> 3, 2) } else { fetch97(mut m, from, to, w, 1.0) }
+            from = to
+        }
+        at[c] = from
+    }
+}
+/// Makes eight words of four: repeats samples of 32 or 16 bits, or turns the latter into floats. One loop for all three is much smaller.
+@inline(never) @overflow(wrap)
+priv fn grow(mut m: [u32], from: u64, to: u64, rounds: u64, how: u64) {
+    let rounds = rounds & 0xfffff
+    assert from <= m.len() && 4 * rounds <= m.len() - from && to <= m.len() && 8 * rounds <= m.len() - to
+    for i in 0u64..rounds {
+        let v = std.simd.u32x4.load_slice(m, from + 4 * i)
+        let b = bytes_of_u32(v)
+        let (x, y) = if how == 0 { (weave_low(b, b, false), weave_high(b, b, false)) } else if how == 1 { (weave_low(b, b, true), weave_high(b, b, true)) } else {
+            let (x, y) = eight(v, v, std.simd.f32x4.splat(1.0), SMALL)
+            (bytes_of_f32(x), bytes_of_f32(y))
+        }
+        std.simd.u32x4.store_slice(u32_of(x), mut m, to + 8 * i)
+        std.simd.u32x4.store_slice(u32_of(y), mut m, to + 8 * i + 4)
+    }
 }
 
 @inline(always) @overflow(wrap)
@@ -1217,19 +1304,21 @@ priv fn mesh16(a: [i16; 64], b: [i16; 64], c: [i16; 64], n: u64, mut out: [u8]) 
     }
 }
 
-pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) fails { FrameError } {
+pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, rgb: bool, mut info: [u32]) fails { FrameError } {
     f.state = 0
     if info.len() < 10 { fail .Room }
     f.first = read_header(mut f.hd, d)?
+    // After the frame's own transform it is RGB already.
+    f.rgb = if rgb && f.hd.comps == 3 && f.hd.colour == 0 { 1 } else { 0 }
     f.top = f.hd.levels - std.num.min(reduce, f.hd.levels)
     lay_out(mut f)
     let bytes: u64 = if f.hd.depth > 8 { 2 } else { 1 }
     let (w, h) = (f.levels[f.top].w, f.levels[f.top].h)
     let all = [
         w, h, f.hd.comps, f.hd.depth, f.hd.signed, w * h * f.hd.comps * bytes, f.need, f.hd.levels, f.hd.levels - f.top, f.hd.ends[f.top].to_u64(),
-        f.need_narrow, f.part,
+        f.need_narrow, f.part, f.hd.half_w + 2 * f.hd.half_h,
     ]
-    for i in 0u64..std.num.min(info.len(), 12) { info[i] = all[i].to_u32() }
+    for i in 0u64..std.num.min(info.len(), 13) { info[i] = all[i].to_u32() }
     f.state = 1
 }
 
@@ -1315,10 +1404,11 @@ pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails {
     let half = 1i32 << (f.hd.depth - 1).to_i32()
     let rows = std.num.min(out.len() / row, f.levels[f.top].h - f.next)
     let edge = w & ~7u64
-    let p = Pixels { at: [0; 4], from: 0, end: w, comps, bytes, colour: f.hd.colour == 1, lo: 0, hi: 0, lift: 0 }
+    let p = Pixels { at: [0; 4], from: 0, end: w, comps, bytes, colour: (f.hd.colour | f.rgb) != 0, lo: 0, hi: 0, lift: 0 }
     for i in 0u64..rows {
         try {
             finish(mut f, d, mut m, f.top, f.next)?
+            if f.mixed != 0 { full_rows(mut f, d, mut m, mut p.at, f.next)? }
         } catch {
             FrameError.Gather => {
                 m[mb] = i.to_u32()
@@ -1338,9 +1428,11 @@ pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails {
             p.hi = half - 1 - f.middle
             p.lift = (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16()
         }
-        let first = row_at(f.levels[f.top].ring, f.next)
-        p.at = [first, first + f.rings_each, first + 2 * f.rings_each, first + 3 * f.rings_each]
-        let kind = if f.narrow_rings != 0 { SMALL } else if f.hd.reversible == 1 { LARGE } else { REAL }
+        if f.mixed == 0 {
+            let (first, each) = (row_at(f.levels[f.top].ring, f.next), ring_size(f.levels[f.top].ring))
+            p.at = [first, first + each, first + 2 * each, first + 3 * each]
+        }
+        let kind = if f.hd.reversible == 0 || f.rgb != 0 { REAL } else if f.narrow_rings != 0 { SMALL } else { LARGE }
         f.next += 1
         let at = i * row
         // `pack` writes up to seven pixels too many. The next rows overwrite them, if there are any.

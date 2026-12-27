@@ -13,7 +13,7 @@ frame is enough. There is no encoder.
 natively, with a line for every run. One command measures it all again.
 
 - In WebAssembly this one is the fastest and takes the least memory on every frame there. The next best needs 2.4 times as long for lossless frames
-  (j2k, compiled here because it has no such build; 1.6 times on the mammogram) and 1.9 times for lossy ones (OpenHTJ2K).
+  (j2k, compiled here because it has no such build; 1.6 times on the mammogram) and 1.8 times for lossy ones (OpenHTJ2K).
 - Natively, on the M2, the same holds: j2k needs 1.6 times as long for lossless frames and OpenHTJ2K 1.4 times for lossy ones. The smallest lead on
   any frame is 1.25, over OpenHTJ2K for a large lossy one in colour.
 
@@ -144,7 +144,7 @@ numbers for Kakadu in a browser were found.
 
 | Whole-frame module | bytes | gzip -9 | brotli |
 |---|--:|--:|--:|
-| this, `build/dist/htj2k.wasm` | 52,334 | 25,648 | 22,961 |
+| this, `build/dist/htj2k.wasm` | 53,856 | 26,599 | 23,718 |
 | OpenJPH SIMD, compiled here for speed, with a one-function wrapper (`bench/ref/ojph_frame.cpp`) | 205,937 | 67,358 | 55,530 |
 | OpenJPH SIMD, the module in its repository | 121,249 | 41,734 | 35,155 |
 
@@ -161,12 +161,15 @@ const decoder = await createDecoder(fetch("htj2k.wasm")); // or bytes, or a comp
 const { width, height, components, bits, signed, pixels } = decoder.decode(bytes);
 ```
 
-- `decode(bytes, { reduce, target })` returns the pixels in a new typed array, or in `target`, a buffer or typed array of yours with enough room.
+- `decode(bytes, { reduce, rgb, target })` returns the pixels in a new typed array, or in `target`, a buffer or typed array of yours with enough room.
   `decode(bytes, target)` will do, too. Components are interleaved, as 8-bit integers for up to 8 bits per sample and 16-bit ones above. `reduce` halves
   width and height that many times, rounded up. A frame allows as many as its `levels`; more give the smallest size.
+  Samples come as they are stored: YCbCr stays YCbCr, with colour of half the width or height repeated to the full size (`subsampled` tells).
+  `rgb: true` turns it into RGB in the same pass (0.15 ms more for 640x480 on an M2). It changes nothing for frames whose own colour transform already gives RGB,
+  and for those without three components.
 - `breakpoints(bytes)` tells how many of its first bytes a frame needs for each size: `breakpoints(bytes)[reduce]`. It works with the
   beginning of a frame too. What that does not tell is `undefined`.
-- `decodeRows(bytes, use, { reduce })` calls `use(rows, y, info)` for one stripe after another and keeps nothing: `rows` are the bytes of some whole rows
+- `decodeRows(bytes, use, { reduce, rgb })` calls `use(rows, y, info)` for one stripe after another and keeps nothing: `rows` are the bytes of some whole rows
   from row `y` on, and only valid during the call. With `texSubImage2D` in there, a frame can go to the screen without ever being whole in JavaScript's memory.
 - `info(bytes, { reduce })` reads the header only.
 - `release()` lets go of the module's memory, which otherwise stays as large as the largest frame needed, and resolves when the
@@ -201,10 +204,11 @@ It needs a browser with WebAssembly SIMD: Chrome 91, Firefox 89 or Safari 16.4 (
 
 Without the host: the module exports `memory`, `hb_decoder_size`, `hb_frame_info`, `hb_window`, `hb_breakpoints` and `hb_frame`, and has no allocator.
 
-1. Give it `hb_decoder_size()` zeroed bytes (109 KB) as `state`, aligned to 16. Reuse them for every frame.
-2. `hb_frame_info(state, data, data_len, reduce, info, 12)` writes twelve 32-bit words: width, height, components, bit depth, signed,
+1. Give it `hb_decoder_size()` zeroed bytes (110 KB) as `state`, aligned to 16. Reuse them for every frame.
+2. `hb_frame_info(state, data, data_len, reduce, info, 13, rgb)` writes thirteen 32-bit words: width, height, components, bit depth, signed,
    bytes of output, 32-bit words of scratch memory, how often the frame can be halved, how often it will be, how many of its first bytes this
-   takes, or 0 if the header does not tell, and two for `hb_window`. The beginning of a frame is enough, if the header is complete.
+   takes, or 0 if the header does not tell, two for `hb_window`, and 1 for colour of half the width plus 2 for half the height. `rgb` is 1 to turn YCbCr into RGB, or 0.
+   The beginning of a frame is enough, if the header is complete.
 3. `hb_frame(state, data, data_len, scratch, scratch_words, out, out_len)` writes as many whole rows as fit in `out`, or all that
    are left. Call it until the image is complete, and leave `data` and `scratch` alone in between. `scratch` should be aligned to 16 too: lossy frames
    take longer if it is not.
@@ -231,10 +235,11 @@ Natively the same functions are in `build/libhtj2k_blood.a`, declared in `build/
 
 ## What it accepts
 
-One tile with its origin at 0,0; up to 4 components of the same depth, up to 16 bits, not subsampled; one quality layer; HT blocks only; any number
+One tile with its origin at 0,0; up to 4 components of the same depth, up to 16 bits, all of one size, or three of which the last two have half the
+width, half the height or both (4:2:2, 4:4:0, 4:2:0), in up to 15 levels; one quality layer; HT blocks only; any number
 of tile-parts; precincts of any size; the 5/3 and 9/7 wavelets; the RCT and ICT colour transforms; LRCP, RLCP and RPCL, and PCRL and CPRL with one
 precinct per resolution; up to 65,535 samples wide and high, and 2^27 in all. Anything else is refused as unsupported: several tiles or layers,
-subsampling, per-component coding styles, regions of interest, changes of the order, packed packet headers, HT blocks mixed with older ones, and
+other subsampling, per-component coding styles, regions of interest, changes of the order, packed packet headers, HT blocks mixed with older ones, and
 the transforms of Part 2.
 
 Lossless output is exact. Lossy output may differ from OpenJPH's by 1, because the two round differently in 32-bit floats.
@@ -243,24 +248,24 @@ within 0.03% of OpenJPH's. The native build can differ from the module by 1 as w
 
 ## Public test suites
 
-`scripts/conformance.mjs` runs the 157 HTJ2K streams of seven public suites through the module and the native library. Both decode 91 of them, and
-all of those come out as their suite demands. The other 66 have something that is ruled out above, and are refused as unsupported.
+`scripts/conformance.mjs` runs the 157 HTJ2K streams of seven public suites through the module and the native library. Both decode 97 of them, and
+all of those come out as their suite demands. The other 60 have something that is ruled out above, and are refused as unsupported.
 
 | | streams | decoded | judged by |
 |---|--:|--:|---|
 | [JPEG committee](https://gitlab.com/wg1/htj2k-codestreams): HTJ2K sets of ISO/IEC 15444-4 | 41 | 6 | reference images, with the largest and the mean error that the standard allows for each |
-| JPEG committee: JPH files | 20 | 16 | exactly what OpenJPEG makes of the JP2 originals, or for shortened ones the errors that the committee published |
-| [OpenJPH](https://github.com/aous72/jp2k_test_codestreams) | 70 | 44 | the original images: exactly, or if lossy with the errors of OpenJPH, give or take 1% |
+| JPEG committee: JPH files | 20 | 18 | exactly what OpenJPEG makes of the JP2 originals, or for shortened ones the errors that the committee published |
+| [OpenJPH](https://github.com/aous72/jp2k_test_codestreams) | 70 | 48 | the original images: exactly, or if lossy with the errors of OpenJPH, give or take 1% |
 | [Cornerstone](https://github.com/cornerstonejs/codecs) | 17 | 17 | its checksums and the original images |
 | [Cornerstone3D](https://github.com/cornerstonejs/cornerstone3D): DICOM files | 2 | 2 | the same files, uncompressed |
 | [OpenJPEG](https://github.com/uclouvain/openjpeg-data) | 4 | 4 | the original images, or if lossy the errors of OpenJPEG |
 | [Grok](https://github.com/GrokImageCompression/grok-test-data) | 3 | 2 | the same |
 
-This is not a compliance class of the standard: those want all of the committee's streams for a profile, and most have several layers or tiles, or subsampled
-components. The code blocks inside can be checked all the same. `scripts/suite-blocks.sh` takes the 41 streams apart with OpenHTJ2K, which reads all of
+This is not a compliance class of the standard: those want all of the committee's streams for a profile, and most have several layers or tiles, or
+components in sizes that this decoder does not take. The code blocks inside can be checked all the same. `scripts/suite-blocks.sh` takes the 41 streams apart with OpenHTJ2K, which reads all of
 them, and each of the 51,234 HT blocks comes out exactly as from OpenJPH's scalar decoder, natively and in WebAssembly.
 
-The runner tests the limits, too: in 52 of the 91 images they notice a single sample that is off by one, and in the rest one wrong bit in every sample.
+The runner tests the limits, too: in 55 of the 97 images they notice a single sample that is off by one, and in the rest one wrong bit in every sample.
 
 One of Cornerstone's streams, US1-color-nct, shows a mistake in its `openjphjs` (2.4.12): for colour without a colour transform, the encoder hands over the rows
 of the interleaved image where OpenJPH expects those of single components. Its decoder does the same, so within Cornerstone nobody notices. Any other decoder,
@@ -291,9 +296,10 @@ Frames:
    through exactly. When 16 bits are not certain to be enough, it asks for more memory and widens everything there, in the middle of a frame if need be.
 9. Does both steps of 5/3 in one sweep, or all four of 9/7, along rows and down columns, so each sample is loaded once for each. Where the blocks of a
    band have nothing but zeros in a row, it skips the band.
-10. Folds the 9/7 scale factors into the step sizes, and undoes the colour transform, rounds, clamps and packs pixels in one
+10. Gives colour of half the size levels of its own, and repeats its samples only in the rows that it hands out. So it costs about as much as its own samples do.
+11. Folds the 9/7 scale factors into the step sizes, and undoes the colour transform, rounds, clamps and packs pixels in one
     pass, straight into the caller's stripe.
-11. Checks bounds once per row in the innermost loops, in a form that lets Blood prove the checks inside unnecessary. `scripts/check-proofs.sh`
+12. Checks bounds once per row in the innermost loops, in a form that lets Blood prove the checks inside unnecessary. `scripts/check-proofs.sh`
     makes sure that it still can.
 
 The gain over OpenJPH is the design, not the language: a C++ copy of the first block decoder (`bench/ref/twin.cpp`) was 3 to 6%
@@ -338,25 +344,26 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 
 ## Checks
 
-`scripts/test.sh` runs them all, in about a minute. `TIMES=1` shows how long each takes.
+`scripts/test.sh` runs them all, in about 80 seconds. `TIMES=1` shows how long each takes.
 
-- Whole frames, with the module that ships, in V8 and in Safari's engine: 167 match OpenJPH, 36 of them also compared with the image they were
-  made from. The module refuses 299 files as unsupported, most of them conformance files. It agrees with OpenJPH that 15 are damaged, and
+- Whole frames, with the module that ships, in V8 and in Safari's engine: 169 match OpenJPH, 36 of them also compared with the image they were
+  made from. The module refuses 297 files as unsupported, most of them conformance files. It agrees with OpenJPH that 15 are damaged, and
   refuses one more that OpenJPH accepts (a comment marker with an impossible length). One that OpenJPH fails on is decoded, but
   nothing confirms its pixels.
-- Each of these frames is also decoded at every smaller size, 634 in all, from the whole frame and from just the bytes that `breakpoints` names, and
+- Each of these frames is also decoded at every smaller size, 638 in all, from the whole frame and from just the bytes that `breakpoints` names, and
   compared with OpenJPH. One byte less must be refused as incomplete. At one more size, the 32nd halving, OpenJPH fails.
 - Every frame is decoded three times: with both functions of the host, and in a single call with memory of exactly the promised size, full of rubbish.
   Nothing may be written behind it, and the stack must stay below half of its 32 KB (4.8 KB is the most seen).
 - The native library has to agree with OpenJPH on the same frames, at every size.
-- `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, has OpenJPH code them, and compares, natively too. Half of each run is new. Lossless
+- `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, one in eight with subsampled colour, has OpenJPH code them, and compares, natively too.
+  RGB is checked against the formula, and against frames with a transform of their own. Half of each run is new. Lossless
   frames must give back the original; lossy ones may differ from OpenJPH's by 1, with the same squared error overall. Smaller sizes of lossless frames
   must equal what the forward transform leaves of the original, which the script works out by itself.
 - The [public test suites](#public-test-suites), if `scripts/fetch-suites.sh` has got them.
 - Code blocks: every one must match OpenJPH's scalar decoder, natively and in wasm.
 - Blood's own tests: blocks in random groups, damaged and cut-off frames and blocks, impossible headers, rows handed out in random
   portions, frames read through windows of a few bytes, 16-bit samples against 32-bit ones, and both wavelets against their definitions.
-- `scripts/mutants.py` plants 158 bugs and expects each to be caught.
+- `scripts/mutants.py` plants 191 bugs and expects each to be caught.
 - `scripts/check-host.mjs` tests `web/htj2k.mjs`: every kind of input and output, every size, how much of a frame is copied for it, frames that are never in
   memory whole, tile-part lengths in all their forms, and what is left after errors.
 - `scripts/check-safety.sh` rejects `std.Unsafe` and similar escape hatches, and `scripts/check-proofs.sh` bounds checks in the innermost loops.

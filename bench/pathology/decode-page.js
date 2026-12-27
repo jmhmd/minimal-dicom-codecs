@@ -6,7 +6,7 @@ const GROUPS = [
     ["  packed as JPEG XL, browser", "packed.jxl", "browser"], ["  packed as JPEG XL, wasm", "packed.jxl", "jxl"], ["JPEG XL, browser", "-jxl.jxl", "browser"], ["JPEG XL, wasm", "-jxl.jxl", "jxl"], ["AVIF, browser", ".avif", "browser"]]],
   ["Slides in JPEG 2000, their own tiles of 240 or 256", "jpeg2000", [["JPEG 2000, Cornerstone's", ".j2k", "openjpeg"], ["  copied to HTJ2K, this decoder", ".j2c", "htj2k"], ["  copied to JPEG XL, browser", ".jxl", "browser"]]],
   ["Slides in JPEG 2000 turned into HTJ2K without loss, full colour", "converted", [["JPEG 2000, Cornerstone's", ".j2k", "openjpeg"], ["HTJ2K, this decoder", ".j2c", "htj2k"], ["HTJ2K, Cornerstone's", ".j2c", "openjph"], ["HTJ2K, OpenHTJ2K's", ".j2c", "openhtj2k"]], "full"],
-  ["  colour at half width", "converted", [["JPEG 2000, Cornerstone's", ".j2k", "openjpeg"], ["HTJ2K, OpenHTJ2K's", ".j2c", "openhtj2k"]], "half"],
+  ["  colour at half width", "converted", [["JPEG 2000, Cornerstone's", ".j2k", "openjpeg"], ["HTJ2K, this decoder", ".j2c", "htj2k"], ["  as RGB", ".j2c", "htj2krgb"], ["HTJ2K, OpenHTJ2K's", ".j2c", "openhtj2k"]], "half"],
   ...["CT", "MR", "angiography", "X-ray", "mammogram", "ultrasound", "fluorescence"].map((frame) => [`Without loss: ${frame}`, "lossless", [["HTJ2K, this decoder", ".j2c", "htj2k"], ["HTJ2K, Cornerstone's", ".j2c", "openjph"],
     ["JPEG XL, usual setting, wasm", "usual.jxl", "jxl"], ["JPEG XL, fastest setting, wasm", "fastest.jxl", "jxl"]], frame]),
 ];

@@ -107,6 +107,15 @@ for (const [name, [w, h, comps, max, [levels, xcb, ycb, lossy], at]] of Object.e
   if (r.status || (!lossy && Buffer.compare(got, body))) throw new Error(`${name}: OpenJPH does not give back the original`);
   frames.push([name, bytes]);
 }
+// Subsampled colour lacks every second precinct of the brightness. With three of them the last one is there, with two, at the next size, it is not.
+// In a narrow frame the rows that repeat the colour also fit where nothing was set aside for them, so one is wide.
+for (const [w, h, x, y] of [[45, 21, 1, 0], [21, 45, 0, 1], [45, 37, 1, 1], [150, 5, 1, 0]]) for (const order of w > 100 ? ["RPCL"] : ["RPCL", "LRCP"]) {
+  const planes = [0, 1, 2].map((c) => { const [a, b] = c ? [(w + x) >> x, (h + y) >> y] : [w, h]; return Buffer.from(Array.from({ length: a * b }, (_, i) => 100 + (noise(i % a, Math.floor(i / a) + 9 * c) >> 3))); });
+  const args = ["-reversible", "true", "-num_decomps", "2", "-block_size", "{8,8}", "-precincts", "{16,16}", "-prog_order", order, "-dims", `{${w},${h}}`, "-num_comps", "3", "-signed", "false", "-bit_depth", "8", "-downsamp", `{1,1},{${x + 1},${y + 1}}`];
+  const at0 = mkdtempSync(join(tmpdir(), "frames-")), { bytes, why } = await encode({ seed: "drawn", files: [Buffer.concat(planes)], comps: 3, signed: false, half: [x, y], args }, at0); rmSync(at0, { recursive: true }); if (!bytes) throw new Error(why);
+  const { pixels, status } = theirs.decode(bytes, 1 << 20); for (let i = 0; i < w * h * 3; i++) { const c = i % 3, at = Math.floor(i / 3), [px, py] = c ? [(at % w) >> x, Math.floor(at / w) >> y] : [at % w, Math.floor(at / w)]; if (status || pixels[i] !== planes[c][py * (c ? (w + x) >> x : w) + px]) throw new Error("OpenJPH does not give back the original"); }
+  frames.push([`subsampled ${x + 1}x${y + 1}, ${w} wide, ${order}`, bytes]);
+}
 // A frame gets in if it has something that none before it had: content with a wavelet, sample format, tile-parts, order, block shape.
 const seen = new Set(), dir = mkdtempSync(join(tmpdir(), "frames-")), coded = async (f) => { const { bytes, why } = await encode(f, dir); if (!bytes) throw new Error(why); return bytes; };
 for (const lossy of [false, true]) {
@@ -115,12 +124,14 @@ for (const lossy of [false, true]) {
 }
 // Only these need a bound to hold for exactly the rows that it was measured on.
 for (const seed of [2328, 3128, 13064]) frames.push([`spot ${seed}`, await coded(make(seed))]);
-for (let seed = 1; seed < 4000; seed++) {
-  const f = make(seed), size = f.pixels.length, has = (o) => f.args[f.args.indexOf(o) + 1];
-  if (size < 300 || size > 6000 || f.levels === 0 || f.kind === "spot") continue;
+for (const thin of [false, true]) for (let seed = 1; seed < 4000; seed++) {
+  const f = make(seed), size = f.pixels.length, has = (o) => f.args[f.args.indexOf(o) + 1], [across, down] = f.half;
+  if (size < 300 || size > (thin ? 3000 : 6000) || (f.levels === 0 && !thin) || f.kind === "spot" || thin !== across + down > 0) continue;
   const [, w, h, , bits] = /^(\d+)x(\d+)x(\d+) (\d+)/.exec(f.what).map(Number), block = has("-block_size").slice(1, -1).split(",").map(Number);
   if (w < 6 || h < 6) continue;
-  const traits = [`${f.kind} ${f.lossless} ${bits > 14}`, `${f.comps} ${bits > 8} ${f.signed}`, `parts ${f.args.includes("-tileparts") && has("-tileparts")}`, `order ${has("-prog_order")}`, `thin ${block[0] < 8} ${block[1] < 8}`, `levels ${f.levels}`];
+  const order = has("-prog_order"), traits = thin
+    ? [`half ${f.half} ${f.lossless}`, `half ${order}`, `half ${f.levels > 0} ${bits > 8}`, `half ${f.steps.length} steps`, `half ${f.lossless && bits > 14 && ["late", "limits", "extremes"].includes(f.kind)}`]
+    : [`${f.kind} ${f.lossless} ${bits > 14}`, `${f.comps} ${bits > 8} ${f.signed}`, `parts ${f.args.includes("-tileparts") && has("-tileparts")}`, `order ${order}`, `thin ${block[0] < 8} ${block[1] < 8}`, `levels ${f.levels}`];
   if (traits.every((t) => seen.has(t))) continue;
   const { bytes } = await encode(f, dir); if (!bytes) continue;
   traits.forEach((t) => seen.add(t)); frames.push([`fuzz ${seed}`, bytes]);
@@ -138,4 +149,4 @@ for (const [name, bytes] of frames) {
   words.forEach((v, i) => head.writeUInt32LE(v, 4 * i));
   parts.push(head, pad(bytes), ...images.map((i) => pad(i, 4)));
 }
-writeFileSync("testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames`);
+writeFileSync("testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames`); if (process.env.LIST) console.log(frames.map(([name, b]) => `${name}: ${b.length} bytes`).join("\n"));

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Every check, in about a minute. Run scripts/build.sh first.
+# Every check, in about 80 seconds. Run scripts/build.sh first.
 #   safety     nothing in the codec switches Blood's checks off
 #   check      types
 #   proofs     no bounds checks are left in the innermost loops

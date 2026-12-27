@@ -345,7 +345,7 @@ priv fn plain_line97(mut a: [f64], base: u64, n: u64, step: u64) {
 
 priv fn plain_header(w: u64, h: u64, levels: u64) -> Header {
     Header {
-        w, h, comps: 1, depth: 16, signed: 0, style: 0, order: 2, colour: 0, levels, xcb: 6, ycb: 6, causal: 0, spill: 0,
+        w, h, comps: 1, depth: 16, signed: 0, style: 0, order: 2, colour: 0, levels, half_w: 0, half_h: 0, xcb: 6, ycb: 6, causal: 0, spill: 0,
         reversible: 0, precincts: [0xff; 33], guard: [1; 4], own: [0; 4], exact: [0; 4], given: [97; 4], steps: [0x4000; 388],
         ends: [0; 33],
     }
@@ -370,7 +370,7 @@ test "lossy wavelet matches its definition" (seed: u64) {
             let (w, h) = (shrink(hd.w, n), shrink(hd.h, n))
             let steps: [f32; 4] = [0.0; 4]
             for b in (if res == 0 { 0u64 } else { 1u64 })..(if res == 0 { 1u64 } else { 4u64 }) {
-                let (bw, bh) = band_size(hd, res, b)
+                let (bw, bh) = band_size(w, h, res, b)
                 let gain = if b == 0 { 1.0 } else if b == 3 { 4.0 } else { 2.0 }
                 steps[b] = step_size(hd, 2, 0, res, b)
                 for y in 0u64..bh {
@@ -410,19 +410,19 @@ test "lossy wavelet matches its definition" (seed: u64) {
 }
 
 // What the exported functions do, which Blood itself cannot call.
-priv fn try_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32]) -> u32 { try { frame_info(mut f, d, reduce, mut info)?; 0u32 } catch { e => code(e) } }
+priv fn try_info(mut f: Decoder, d: [u8], reduce: u64, mut info: [u32], rgb: bool = false) -> u32 { try { frame_info(mut f, d, reduce, rgb, mut info)?; 0u32 } catch { e => code(e) } }
 priv fn try_breakpoints(mut f: Decoder, d: [u8], mut m: [u32], mut ends: [u32]) -> u32 { try { breakpoints(mut f, d, mut m, mut ends)?; 0u32 } catch { e => code(e) } }
 priv fn try_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) -> u32 { try { decode_rows(mut f, d, mut m, mut out)?; 0u32 } catch { e => code(e) } }
 
-priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, how: u64) -> u32 {
+priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, how: u64, rgb: bool = false) -> u32 {
     let info: [u32; 12] = [0; 12]
-    let status = try_info(mut f, d, reduce, mut info)
+    let status = try_info(mut f, d, reduce, mut info, rgb)
     if status != 0 { return status }
     let (need, size) = (info[6].to_u64(), info[5].to_u64())
     assert need <= mem.len() && size <= out.len()
     // Whatever was there before must not matter.
     for i in 0u64..need { mem[i] = r.next().to_u32() }
-    if how == 2 && f.narrow != 0 { spread(mut f, f.rings + (if f.narrow_rings != 0 { 0 } else { f.hd.comps * f.rings_each })) }
+    if how == 2 && f.narrow != 0 { spread(mut f, f.rings + (if f.narrow_rings != 0 { 0 } else { f.rings_all })) }
     let row = size / info[1].to_u64()
     let done: u64 = 0
     while done < size {
@@ -435,10 +435,10 @@ priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out
 }
 
 /// As a host does that never has all of a frame in memory.
-priv fn decode_parts(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, start: u64) -> (u32, [u64; 3]) {
+priv fn decode_parts(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut out: [u8], mut r: std.rand.Rng, start: u64, rgb: bool) -> (u32, [u64; 3]) {
     let (asked, room): ([u64; 3], u64) = ([0; 3], start)
     let info: [u32; 12] = [0; 12]
-    let status = try_info(mut f, d, reduce, mut info)
+    let status = try_info(mut f, d, reduce, mut info, rgb)
     if status != 0 { return (status, asked) }
     let (words, wide, size, total) = (info[10].to_u64(), info[6].to_u64(), info[5].to_u64(), d.len())
     for i in 0u64..words { mem[i] = r.next().to_u32() }
@@ -505,13 +505,38 @@ priv fn wrong_pixels(d: [u8], x: Fixture, reduce: u64, out: [u8]) -> u64 {
     wrong
 }
 
+/// Relative to the middle of the range.
+priv fn sample(p: [u8], i: u64, info: [u32]) -> f64 {
+    let v = if info[3] > 8 { std.bytes.load_u16_le(p, 2 * i).to_i32() } else { p[i].to_i32() }
+    let half = 1i32 << (if info[4] == 0 { info[3] - 1 } else if info[3] > 8 { 15 } else { 7 }).to_i32()
+    (if info[4] == 0 { v - half } else { (v ^ half) - half }).to_f64()
+}
+/// How many samples are not what YCbCr turns into, given the frame without that. A sample that was cut off at the end of the range says nothing about
+/// what it was, and those of lossy frames were rounded.
+priv fn wrong_colours(was: [u8], is: [u8], info: [u32], cut: bool, lossy: bool) -> u64 {
+    let half = (1i32 << (info[3] - 1).to_i32()).to_f64()
+    let wrong: u64 = 0
+    for i in 0u64..info[0].to_u64() * info[1].to_u64() {
+        let (y, u, v) = (sample(was, 3 * i, info), sample(was, 3 * i + 1, info), sample(was, 3 * i + 2, info))
+        let end = std.num.max(std.num.max(y, u), v) >= half - 1.0 || std.num.min(std.num.min(y, u), v) <= 0.0 - half
+        if cut && end { continue }
+        let want: [f64; 3] = [y + 1.402 * v, y - 0.344136286 * u - 0.714136286 * v, y + 1.772 * u]
+        for c in 0u64..3 {
+            let off = sample(is, 3 * i + c, info) - std.num.max(std.num.min(want[c], half - 1.0), 0.0 - half)
+            let most = if lossy { 1.9 } else { 0.51 }
+            if off > most || off < 0.0 - most { wrong += 1 }
+        }
+    }
+    wrong
+}
+
 /// `mode`: 0 as it is, at every size, 1 damaged, 2 cut short, 3 with a tile-part that claims to end a few bytes early, 4 with something missing at
 /// the end, but ended properly.
 priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64, [u64; 3]) {
     let f = decoder()
     let mem: [u32; 49152] = [0; 49152]
     let out: [u8; 16384] = [0; 16384]
-    let again: [u8; 16384] = [0; 16384]
+    let (again, plain): ([u8; 16384], [u8; 16384]) = ([0; 16384], [0; 16384])
     let coded: [u8; 16384] = [0; 16384]
     let r = std.rand.seeded(seed)
     let at: u64 = 0
@@ -548,30 +573,38 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64, [u64; 
         }
         // A damaged frame at any size, even if it does not have as many.
         let from = if mode == 1 { r.range_u64(0, x.sizes + 1) } else { 0 }
-        for reduce in from..(if mode == 0 { x.sizes } else { from + 1 }) {
+        // At each size first as it is, then as RGB.
+        for turn in 2 * from..(if mode == 0 { 2 * x.sizes } else { 2 * from + 1 }) {
+            let (reduce, rgb) = (turn >> 1, if mode == 0 { (turn & 1) != 0 } else { r.below(2) == 0 })
+            // Where that changes nothing, one size is enough to show it.
+            if mode == 0 && rgb && reduce > 0 && (f.hd.comps != 3 || f.hd.colour != 0) { continue }
             // Damage may turn a frame into a much larger one.
             let info: [u32; 12] = [0; 12]
-            let status = try_info(mut f, coded[0..used], reduce, mut info)
+            let status = try_info(mut f, coded[0..used], reduce, mut info, rgb)
             let fits = status == 0 && info[6].to_u64() <= mem.len() && info[5].to_u64() <= out.len()
-            if fits { status = decode_one(mut f, coded[0..used], reduce, mut mem, mut out, mut r, 0) }
+            if fits { status = decode_one(mut f, coded[0..used], reduce, mut mem, mut out, mut r, 0, rgb) }
             tried += 1
             ended[status.to_u64()] += 1
             // A frame that failed stays lost, unless it only lacked data. Then the call can be repeated.
             if fits && status != 0 { assert try_rows(mut f, coded[0..used], mut mem, mut out) == (if status == 4 { 4 } else { 1 }) }
             for how in 1u64..3 {
                 if !fits { break }
-                assert decode_one(mut f, coded[0..used], reduce, mut mem, mut again, mut r, how) == status
+                assert decode_one(mut f, coded[0..used], reduce, mut mem, mut again, mut r, how, rgb) == status
                 if status == 0 { for i in 0u64..info[5].to_u64() { if out[i] != again[i] { wrong += 1 } } }
             }
             if fits {
                 let most: u64 = if r.below(2) == 0 { 100 } else { 6000 }
                 let room = r.range_u64(8, most)
-                let (same, some) = decode_parts(mut f, coded[0..used], reduce, mut mem, mut again, mut r, room)
+                let (same, some) = decode_parts(mut f, coded[0..used], reduce, mut mem, mut again, mut r, room, rgb)
                 assert same == status
                 for i in 0u64..3 { asked[i] += some[i] }
                 if status == 0 { for i in 0u64..info[5].to_u64() { if out[i] != again[i] { wrong += 1 } } }
             }
-            if mode == 0 { wrong += wrong_pixels(d, x, reduce, out) }
+            if mode != 0 { continue }
+            if !rgb { wrong += wrong_pixels(d, x, reduce, out); plain = out; continue }
+            // After the frame's own transform it is RGB already.
+            if f.hd.comps == 3 && f.hd.colour == 0 { wrong += wrong_colours(plain, out, info, x.loose != 0 || reduce > 0, x.loose != 0) }
+            else { for i in 0u64..info[5].to_u64() { if out[i] != plain[i] { wrong += 1 } } }
         }
         at = pixels_of(d, x, x.sizes)
     }
@@ -580,12 +613,12 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> (u64, [u64; 5], u64, [u64; 
 
 priv fn decoder() -> Decoder {
     let level = Level {
-        top: [0; 4], w: 0, h: 0, rows: 0, xcb: 0, ycb: 0, across: 0, down: 0, table: 0, bands: 0, stride: 0, bank: 0, done: 0, loaded: 0, ring: Ring { at: 0, pitch: 0, turn: 1 }, peak: 0, skipped: [0; 4],
+        top: [0; 4], r: 0, from: 0, comps: 0, w: 0, h: 0, rows: 0, xcb: 0, ycb: 0, across: 0, down: 0, table: 0, bands: 0, stride: 0, bank: 0, done: 0, loaded: 0, ring: Ring { at: 0, pitch: 0, turn: 1 }, peak: 0, skipped: [0; 4],
     }
     Decoder {
         blocks: workspace(), hd: plain_header(1, 1, 0), levels: [level; 33], nz: [0; 396], top: 0, steps: [0.0; 528], reals: REALS, mix: [0; 144], tail: [0; 64], list: [0; 384], owner: [0; 32], queued: 0, middle: 0,
-        narrow: 0, narrow_rings: 0, over: 0, low: 0, rings: 0, need: 0, need_narrow: 0, part: 0, blocks_each: 0, rings_each: 0, bands_each: 0, first: 0, next: 0, state: 0,
-        pkt_at: 0, pkt_end: 0, pkt_outer: 0, pkt_inner: 0, pkt_i: 0, req_off: 0, batch_bytes: 0, cur_r: 0, cur_c: 0, cur_b: 0, cur_x: 0,
+        narrow: 0, narrow_rings: 0, over: 0, low: 0, rings: 0, need: 0, need_narrow: 0, part: 0, count: 0, rings_all: 0, bands_all: 0, rgb: 0, mixed: 0, first: 0, next: 0, state: 0,
+        pkt_at: 0, pkt_end: 0, pkt_outer: 0, pkt_inner: 0, pkt_i: 0, req_off: 0, batch_bytes: 0, cur_l: 0, cur_j: 0, cur_b: 0, cur_x: 0,
         in_part_hdr: 0, gather_mode: 0, resuming: 0, need_widen: 0, window: 0, base: 0, total: 0,
     }
 }
@@ -752,6 +785,46 @@ test "headers that ask for too much are told from impossible ones" {
             assert try_info(mut f, coded[0..len], 0, mut info) == want
             coded[at] = was
         }
+    }
+}
+
+test "colour may be subsampled in three ways" {
+    provide { std.sys.Host } {
+        let d = std.sys.Fs.read("testdata/frames.bin")?
+        let d = d.view_of()
+        // One that has half the width there, five levels or less, and no sizes of precincts.
+        let (x, cod) = (fixture(d, 0), 0u64)
+        loop {
+            cod = 2
+            while be16(d, x.coded + cod) != 0xff52 { cod += 2 + be16(d, x.coded + cod + 2) }
+            if be16(d, x.coded + 40) == 3 && be16(d, x.coded + 46) == 0x0201 && d[x.coded + cod + 4] == 0 && x.sizes < 7 { break }
+            x = fixture(d, pixels_of(d, x, x.sizes))
+        }
+        let coded: [u8; 16384] = [0; 16384]
+        for i in 0u64..x.len { coded[i] = d[x.coded + i] }
+        // The subsampling of the three components, across and down, the colour transform, and the number of levels.
+        let cases: [([u8; 6], u8, u8, u32); 15] = [
+            ([1, 1, 2, 1, 2, 1], 0, 0, 0), ([1, 1, 1, 2, 1, 2], 0, 0, 0), ([1, 1, 2, 2, 2, 2], 0, 0, 0), ([1, 1, 1, 1, 1, 1], 1, 0, 0),
+            ([1, 1, 2, 1, 1, 1], 0, 0, 2), ([1, 1, 1, 1, 2, 1], 0, 0, 2), ([1, 1, 2, 1, 2, 2], 0, 0, 2), ([1, 1, 3, 1, 3, 1], 0, 0, 2), ([1, 1, 1, 3, 1, 3], 0, 0, 2),
+            ([1, 1, 0, 1, 0, 1], 0, 0, 2), ([1, 1, 4, 1, 4, 1], 0, 0, 2), ([2, 1, 2, 1, 2, 1], 0, 0, 2), ([2, 1, 1, 1, 1, 1], 0, 0, 2),
+            // The transform needs components of one size. With 15 levels this frame has too few steps, with 16 it asks for too much.
+            ([1, 1, 2, 1, 2, 1], 1, 0, 1), ([1, 1, 2, 1, 2, 1], 0, 16, 2),
+        ]
+        let f = decoder()
+        let info: [u32; 13] = [0; 13]
+        for i in 0u64..15 {
+            let (by, colour, levels, want) = cases[i]
+            for c in 0u64..3 {
+                coded[43 + 3 * c] = by[2 * c]
+                coded[44 + 3 * c] = by[2 * c + 1]
+            }
+            coded[cod + 8] = colour
+            coded[cod + 9] = if levels == 0 { d[x.coded + cod + 9] } else { levels }
+            assert try_info(mut f, coded[0..x.len], 0, mut info) == want
+            if want == 0 { assert info[12].to_u64() == by[2].to_u64() + 2 * by[3].to_u64() - 3 }
+        }
+        coded[cod + 9] = 15
+        assert try_info(mut f, coded[0..x.len], 0, mut info) == 1
     }
 }
 
