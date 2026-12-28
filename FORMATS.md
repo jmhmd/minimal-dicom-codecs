@@ -26,6 +26,22 @@ The rows with "not the file" lose no further quality, but the original cannot be
 results are `.4.202` (HTJ2K without loss), `.4.203` (lossy HTJ2K) and `.4.111` (JPEG XL), or `.4.112` for JPEG files labelled MONOCHROME1, which `.4.111` does
 not allow.
 
+### What JPEG 2000 and JPEG-LS files gain
+
+They grow, because HTJ2K gives up some compression for speed. What they get for it, in WebAssembly on one thread of an Apple M2:
+
+| Arrives as | Time to decode as it came, next to HTJ2K with the decoder here | Subresolution from the first part of the file |
+|---|---|---|
+| JPEG-LS lossless | 6 to 12 times as long | no |
+| JPEG 2000 lossless | 18 to 37 times as long | with some decoders: j2k can, Cornerstone's cannot |
+| JPEG 2000, lossy, at a tenth of the raw size | 4 to 9 times as long | the same |
+
+The HTJ2K files that `ingest()` made of the lossless ones need their first 26 to 34% for 1:2, and 6 to 11% for 1:4.
+
+Measured on 2026-12-28 with ten grey images without loss (CT, MR, X-ray, angiography, nuclear medicine, mammography) and five lossy ones, one of them in colour. JPEG-LS was
+decoded with CharLS, from `@cornerstonejs/codec-charls` 1.2.8, and JPEG 2000 with the faster of two: [j2k](https://github.com/frames-sg/j2k) 0.15.1, and OpenJPEG from
+`@cornerstonejs/codec-openjpeg` 1.3.7. OpenJPEG alone takes 26 to 64 times as long without loss.
+
 ## Not converted: keep the original
 
 The last column is the reason that `ingest()` gives.

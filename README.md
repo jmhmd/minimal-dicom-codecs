@@ -21,7 +21,10 @@ Not goals: reading all of either standard, writing encoders, video, a viewer or 
 - The decoders read only a part of each standard: [HTJ2K](htj2k/README.md#what-it-accepts), [JPEG XL](jxl/README.md#what-it-accepts).
 - Speed and memory were measured on one computer, an Apple M2, and on no phone.
 - Tested with public images. Not validated for clinical use.
-- Not every file gets smaller: JPEG 2000 and lossless JPEG-LS grow by 2 to 13%.
+- Not every file gets smaller: JPEG 2000 and lossless JPEG-LS grow by 2 to 13%. [In return they gain](FORMATS.md#what-jpeg-2000-and-jpeg-ls-files-gain):
+  - Faster decoding: 6 to 12 times as fast as JPEG-LS, 18 to 37 times as fast as lossless JPEG 2000, and 4 to 9 times as fast as lossy JPEG 2000 at 10:1.
+  - Progressive loading: the first 6 to 11% of a lossless file give a subresolution of a quarter of the width and height. JPEG-LS cannot do that, and
+    JPEG 2000 only with some decoders.
 
 ## Parts
 

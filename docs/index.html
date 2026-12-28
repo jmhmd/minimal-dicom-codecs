@@ -65,7 +65,17 @@
             <li>The decoders read only a part of each standard.</li>
             <li>Speed and memory were measured on one computer, an Apple M2, and on no phone.</li>
             <li>Tested with public images. Not validated for clinical use.</li>
-            <li>Not every file gets smaller: JPEG 2000 and lossless JPEG-LS grow by 2 to 13%.</li>
+            <li>
+              Not every file gets smaller: JPEG 2000 and lossless JPEG-LS grow by 2 to 13%.
+              <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md#what-jpeg-2000-and-jpeg-ls-files-gain" target="_blank" rel="noopener">In return they gain</a>:
+              <ul class="plain-list">
+                <li>Faster decoding: 6 to 12 times as fast as JPEG-LS, 18 to 37 times as fast as lossless JPEG 2000, and 4 to 9 times as fast as lossy JPEG 2000 at 10:1.</li>
+                <li>
+                  Progressive loading: the first 6 to 11% of a lossless file give a subresolution of a quarter of the width and height. JPEG-LS cannot do that, and JPEG 2000 only with
+                  some decoders.
+                </li>
+              </ul>
+            </li>
           </ul>
         </div>
       </div>
