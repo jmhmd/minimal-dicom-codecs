@@ -2,8 +2,8 @@
 
 A small decoder in [Blood](https://github.com/anomalyco/blood) for one kind of JPEG XL file: JPEG files that libjxl has packed without loss. DICOM calls
 that "JPEG XL JPEG Recompression". Baseline WebAssembly SIMD, one thread, no imports, no unsafe code. It gives the picture at full size, or with width and
-height halved up to three times. For a smaller size the beginning of a file is enough. All other JPEG XL files get the error `unsupported`, so that an
-application can hand them to libjxl.
+height halved up to three times. For a smaller size the beginning of a file is enough, if it was [made for that](#which-files-to-make). All other JPEG XL
+files get the error `unsupported`, so that an application can hand them to libjxl.
 
 It was written to find out how fast such a decoder can get next to the [HTJ2K decoder](../htj2k/README.md), and so whether one format would do.
 
@@ -72,8 +72,8 @@ latter would still take 1.4 to 3 times as long (calculated).
 | `--progressive_ac` | 1 to 7% larger | takes 14 to 30% longer at full size. 1:4 needs 21 to 44% of the JPEG's bytes, 1:2 37 to 62% |
 | `--progressive_ac --faster_decoding=1` | up to 3% larger again | takes 6 to 11% less time than that, and 33 to 43% less at 1:8 |
 
-1:8 needs the first 6 to 20% in all of them. Steps pay off if a viewer asks for parts of files. For small tiles that load as a whole, plain files do
-better.
+1:8 needs the first 6 to 20% of the JPEG's bytes. Plain files of up to 256 x 256 pixels are the exception: they are stored in one piece, so every size
+needs the whole file. Steps pay off if a viewer asks for parts of files. For small tiles that load as a whole, plain files do better.
 
 Leave `--effort` at its default of 7. For 17 plain files, 8 to 10 changed the size by 1% at most, but decoding took 1.3 to 2.1 times as long, and 2.1 to 2.4
 times at 1:8.
