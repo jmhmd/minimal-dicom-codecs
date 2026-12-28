@@ -488,7 +488,7 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, l: u64, c: u64, px: u64, py
     let win_end = base + d.len()
     // If the window ends in this header, the packet starts again with a window from here.
     f.req_off = at
-    if at > total { fail .Short }
+    if at >= total { fail .Short }
     if at < base { fail .NeedData }
     // Neither marker can be mistaken for a packet header, where a byte of 0xff is never followed by one above 0x7f.
     if (f.hd.style & 2) != 0 && at + 2 <= total {

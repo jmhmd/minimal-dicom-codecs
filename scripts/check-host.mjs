@@ -137,6 +137,8 @@ class Watched extends Uint8Array { subarray(from, to) { this.most = Math.max(thi
     for (let reduce = 1; reduce < ends.length; reduce++) {
       const got = large.decode(bytes.subarray(0, ends[reduce]), { reduce }), want = theirs.decode(bytes, pixels.byteLength, reduce).pixels; assert.deepEqual(raw(got.pixels), Buffer.from(want.buffer, want.byteOffset, got.pixels.byteLength));
       assert.deepEqual(raw(large.decode(bytes, { reduce }).pixels), raw(got.pixels)); fails("incomplete", 4, () => large.decode(bytes.subarray(0, ends[reduce] - 1), { reduce }));
+      // Too short by a whole packet, which starts just where the data ends.
+      fails("incomplete", 4, () => large.decode(bytes.subarray(0, ends[reduce]), { reduce: reduce - 1 }));
     }
     fails("incomplete", 4, () => large.decode(bytes.subarray(0, ends[0] - 1))); assert.deepEqual(raw(large.decode(bytes).pixels), raw(pixels));
     if (process.env.SIZES) console.log(`${w}x${h}x${comps}: ${bytes.length} bytes, ${held} of memory`);

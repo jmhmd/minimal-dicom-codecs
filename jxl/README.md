@@ -32,8 +32,11 @@ pictures, Chrome, Safari's engine, sizes and memory. No phone and no other proce
   download is 37 KB instead of 391 KB.
 - **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.2 to 2.5 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.2
   to 1.3 times as fast, but it seems to use several threads there.
-- **Against this repo's HTJ2K decoder, with files of the same size:** plain files take about as long at full size, 0.95 to 1.26 times. Those with steps take 1.2
-  to 1.5 times as long, and 2 to 10 times at smaller sizes. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
+- **Against this repo's HTJ2K decoder, with files of the same size:** at full size plain files take about as long, 0.95 to 1.26 times, and those with steps 1.2
+  to 1.5 times. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
+- **The same at 1:2, 1:4 and 1:8:** files with steps take 2 to 10 times as long as HTJ2K, plain ones up to 13 times. HTJ2K stores a small picture and what each
+  doubling adds to it, so a smaller one is less work. JPEG XL keeps the JPEG's blocks of 8 x 8 samples. Only 1:8 is stored apart from them, so 1:2 and 1:4 take
+  all of a plain file.
 - **Against what HTJ2K costs:** HTJ2K files of that size have lost quality a second time (they are 35 to 45 dB from the JPEG's pixels). HTJ2K without
   loss takes about the same time, but 3 to 5 times as many bytes as the JPEG. JPEG XL with steps is 8 to 28% smaller than the JPEG and loses nothing.
 - **The ceiling is the entropy coding.** Every coefficient has to wait for the one before, and so does every value of the 1:8 image. These two parts take

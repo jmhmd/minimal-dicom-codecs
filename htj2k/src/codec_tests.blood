@@ -460,6 +460,8 @@ priv fn decode_parts(mut f: Decoder, d: [u8], reduce: u64, mut mem: [u32], mut o
         done += mem[asks].to_u64() * row
         if status == 5 {
             let from = mem[asks + 1].to_u64()
+            // A host has nothing to give from there on, and would call the frame damaged.
+            assert from < total
             // Only a window shorter than a packet's header has to grow, and no header here takes 512 bytes.
             if from == base { assert len == room && room < 512; room = 2 * room }
             base = from
@@ -738,6 +740,11 @@ test "the beginning of a frame is enough for a smaller size" (seed: u64) {
                 assert decode_one(mut f, coded[0..end - 1], reduce, mut mem, mut out, mut r, 0) == 4
                 assert try_rows(mut f, coded[0..end], mut mem, mut out) == 0
                 assert wrong_pixels(d, x, reduce, out) == 0
+                // Too short by a whole packet, which starts just where the data ends.
+                if reduce > 0 {
+                    let (status, _) = decode_parts(mut f, coded[0..end], reduce - 1, mut mem, mut out, mut r, 8, false)
+                    assert status == 4
+                }
                 assert try_info(mut f, coded[0..more], 0, mut info) == 0
                 assert try_breakpoints(mut f, coded[0..more], mut mem, mut some) == 0
                 for i in 0u64..x.sizes { assert some[i] == ends[i] || (ends[i].to_u64() > more && some[i] == head[i]) }

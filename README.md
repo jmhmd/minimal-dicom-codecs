@@ -12,8 +12,9 @@ SIMD, one thread, no imports. Both give a smaller picture from just the beginnin
 | In WebAssembly | 3.6 to 4.5 times as fast as OpenJPH without loss, 2.6 to 3.1 times with | 2.3 to 2.8 times as fast as libjxl |
 | Benchmarks | [htj2k/BENCHMARKS.md](htj2k/BENCHMARKS.md) | [jxl/BENCHMARKS.md](jxl/BENCHMARKS.md) |
 
-**Why two:** for files of the same size JPEG XL takes up to 1.5 times as long to decode as HTJ2K, 2 to 10 times at smaller sizes, and images without loss would
-take much longer. But it packs JPEG files 8 to 28% smaller without changing them, while HTJ2K without loss would make them 3 to 5 times as large.
+**Why two:** for files of the same size JPEG XL takes up to 1.5 times as long to decode as HTJ2K, and 2 to 13 times if only a picture of 1:2, 1:4 or 1:8 is
+wanted. Images without loss would take much longer. But it packs JPEG files 8 to 28% smaller without changing them, while HTJ2K without loss would make them
+3 to 5 times as large.
 [More on that](jxl/README.md#one-format-or-two).
 
 **Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/), from `docs/`.

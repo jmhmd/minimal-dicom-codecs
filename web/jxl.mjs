@@ -118,7 +118,7 @@ function asBytes(bytes) {
 // Where in the file the image is. A transcoded JPEG has it in two parts, with what it takes to rebuild the JPEG between them. `end` can lie behind the bytes
 // that are there.
 function partsOf(bytes) {
-  if (bytes[0] === 0xff && bytes[1] === 0x0a) return [{ start: 0, end: Infinity }];
+  if (bytes[0] === 0xff && (bytes.length === 1 || bytes[1] === 0x0a)) return [{ start: 0, end: Infinity }];
   if (SIGNATURE.some((v, i) => i < bytes.length && bytes[i] !== v)) throw new FrameError(DAMAGED);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = [];
   for (let at = 0; at + 16 <= bytes.length; ) {

@@ -47,7 +47,7 @@ async function host() {
         count++;
       }
     }
-    for (let n = 0; n < Math.min(ends[3], 400); n++) fails("incomplete", 4, () => decoder.decode(files[2][0].subarray(0, n), { reduce: 3 }));
+    for (const form of [bytes, files[2][0]]) for (let n = 0; n < Math.min(ends[3], 400); n++) fails("incomplete", 4, () => decoder.decode(form.subarray(0, n), { reduce: 3 }));
   }
 
   assert.deepEqual([...turns].sort(), [1, 6]);

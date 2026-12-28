@@ -174,8 +174,8 @@ function* originals(f, { w, h, depth, signed }) {
 }
 const tinted = (f) => f.args.includes("-colour_trans") && f.args[f.args.indexOf("-colour_trans") + 1] === "true";
 
-// What is wrong with an image that was to be turned from YCbCr into RGB, given the one before that. A lossy one is rounded, and one that is lossy or
-// smaller tells nothing where it was cut off at the ends of the range.
+// What is wrong with an image that was to be turned from YCbCr into RGB, given the one before that. A lossy one is rounded, and one that is lossy,
+// smaller or spoilt by the encoder tells nothing where it was cut off at the ends of the range.
 function untinted(rgb, plain, { depth, signed }, lossless, cut) {
   const view = (p) => new (depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array)(new Uint8Array(p).buffer), [is, was] = [view(rgb), view(plain)], least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1, half = signed ? 0 : 2 ** (depth - 1);
   if (is.length !== was.length) return "another size";
@@ -197,20 +197,20 @@ if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
     const has = (o) => f.args[f.args.indexOf(o) + 1], told = f.args.includes("-tlm_marker") && f.args.includes("-tileparts") && /R/.test(has("-tileparts")) && !/^[PC]/.test(has("-prog_order"));
     if (ends.length !== a.levels + 1 || header.some((n, i) => (n ?? ends[i]) !== ends[i] || (told && !n))) return `breakpoints ${ends}, from the header alone ${header}`;
     for (let r = 1; r <= a.levels; r++) {
-      const part = bytes.subarray(0, ends[r]), short = mine.decode(part.subarray(0, -1), r).status, b = once(part, 1 + (f.seed % 50), r), x = mine.decode(part, r);
-      if (x.status || short !== 4 || b.status || Buffer.compare(b.pixels, x.pixels)) return `reduced ${r} times: status ${x.status} and ${b.status}, ${short} from one byte less, or other pixels`;
+      const part = bytes.subarray(0, ends[r]), short = mine.decode(part.subarray(0, -1), r).status, next = mine.decode(part, r - 1).status, b = once(part, 1 + (f.seed % 50), r), x = mine.decode(part, r);
+      if (x.status || short !== 4 || next !== 4 || b.status || Buffer.compare(b.pixels, x.pixels)) return `reduced ${r} times: status ${x.status} and ${b.status}, ${short} from one byte less, ${next} for the next size, or other pixels`;
       const y = known ? { pixels: truth.next().value } : theirs.decode(bytes, a.pixels.length, r), d = y.status ? { most: NaN } : compare(x.pixels, y.pixels.subarray(0, x.pixels.length), x);
       if (!(d.most <= (f.lossless ? 0 : 1)) || (known && y.pixels.length !== x.pixels.length)) return `reduced ${r} times: off by up to ${d.most}, status ${y.status}`;
-      const wrong = tint(f, part, x, r); if (wrong) return `reduced ${r} times, to RGB: ${wrong}`;
+      const wrong = tint(f, part, x, r, true); if (wrong) return `reduced ${r} times, to RGB: ${wrong}`;
       tally["smaller sizes"]++;
     }
   }
   // The same as RGB: `a` is the image without that.
-  function tint(f, bytes, a, reduce) {
+  function tint(f, bytes, a, reduce, cut) {
     const plain = Buffer.from(a.pixels), b = mine.decode(bytes, reduce, true); if (b.status) return `status ${b.status}`;
     const c = once(bytes, f.stripe, reduce, true); if (c.status || Buffer.compare(b.pixels, c.pixels)) return `${f.stripe} rows per call: status ${c.status} or other pixels`;
     if (a.comps !== 3 || tinted(f)) return Buffer.compare(b.pixels, plain) ? "changed what is no YCbCr" : null;
-    const wrong = untinted(b.pixels, plain, a, f.lossless, !f.lossless || reduce > 0); if (wrong) return wrong; tally["as RGB"]++;
+    const wrong = untinted(b.pixels, plain, a, f.lossless, cut); if (wrong) return wrong; tally["as RGB"]++;
     // A lossy frame with its header saying that it has the transform has to give the same.
     if (f.lossless || a.subsampled) return;
     const said = Buffer.from(bytes); said[said.indexOf(Buffer.from([0xff, 0x52])) + 8] = 1; const rgb = Buffer.from(b.pixels), d = mine.decode(said, reduce); if (d.status || Buffer.compare(d.pixels, rgb)) return `status ${d.status} or other pixels than with the frame's own transform`;
@@ -225,7 +225,7 @@ if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
     if (a.status) { if (theirs.decode(bytes, size).status) tally["refused by both"]++; else fail(`status ${a.status}, but OpenJPH decodes it`); return; }
     for (const rows of [Infinity, f.stripe]) { const b = once(bytes, rows); if (b.status || Buffer.compare(b.pixels, a.pixels)) return fail(`${rows} rows per call: status ${b.status} or other pixels`); }
     if (a.subsampled !== f.half.some(Boolean)) return fail(`subsampled: ${a.subsampled}`); if (a.subsampled) tally.subsampled++;
-    const exact = Buffer.compare(a.pixels, f.pixels) === 0, wrong = smaller(f, bytes, a, f.lossless && exact) ?? tint(f, bytes, a, 0); if (wrong) return fail(wrong);
+    const exact = Buffer.compare(a.pixels, f.pixels) === 0, wrong = smaller(f, bytes, a, f.lossless && exact) ?? tint(f, bytes, a, 0, !(f.lossless && exact)); if (wrong) return fail(wrong);
     if (f.lossless && exact) { tally.lossless++; return; }
     const b = theirs.decode(bytes, size); if (b.status) return fail("OpenJPH refuses it");
     // The encoder declares too few bit-planes for some frames: without a wavelet, where it spoils the lowest value a sample can have, and

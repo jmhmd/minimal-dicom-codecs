@@ -146,7 +146,7 @@ numbers for Kakadu in a browser were found.
 
 | Whole-frame module | bytes | gzip -9 | brotli |
 |---|--:|--:|--:|
-| this, `build/dist/htj2k.wasm` | 53,856 | 26,599 | 23,718 |
+| this, `build/dist/htj2k.wasm` | 53,856 | 26,599 | 23,672 |
 | OpenJPH SIMD, compiled here for speed, with a one-function wrapper (`bench/ref/ojph_frame.cpp`) | 205,937 | 67,358 | 55,530 |
 | OpenJPH SIMD, the module in its repository | 121,249 | 41,734 | 35,155 |
 
@@ -365,7 +365,7 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 - Code blocks: every one must match OpenJPH's scalar decoder, natively and in wasm.
 - Blood's own tests: blocks in random groups, damaged and cut-off frames and blocks, impossible headers, rows handed out in random
   portions, frames read through windows of a few bytes, 16-bit samples against 32-bit ones, and both wavelets against their definitions.
-- `scripts/mutants.py` plants 191 bugs and expects each to be caught.
+- `scripts/mutants.py` plants 192 bugs and expects each to be caught.
 - `scripts/check-host.mjs` tests `web/htj2k.mjs`: every kind of input and output, every size, how much of a frame is copied for it, frames that are never in
   memory whole, tile-part lengths in all their forms, and what is left after errors.
 - `scripts/check-safety.sh` rejects `std.Unsafe` and similar escape hatches, and `scripts/check-proofs.sh` bounds checks in the innermost loops.
