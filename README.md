@@ -17,6 +17,8 @@ wanted. Images without loss would take much longer. But it packs JPEG files 8 to
 3 to 5 times as large.
 [More on that](jxl/README.md#one-format-or-two).
 
+**Which for what:** [FORMATS.md](FORMATS.md) lists what each DICOM image format becomes, and what stays as it came.
+
 **Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/). **Summary** of the JPEG XL decoder next to others:
 [jmhmd.github.io/htj2k-blood/jxl](https://jmhmd.github.io/htj2k-blood/jxl/). Both come from `docs/`.
 
