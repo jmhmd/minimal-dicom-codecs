@@ -1,6 +1,6 @@
 #!/bin/sh
 # Every check. Run scripts/build.sh first.
-#   test.sh [htj2k|jxl]    in about 80 seconds and 50, default one after the other
+#   test.sh [htj2k|jxl]    in about 75 seconds and 65, default one after the other
 # For both:
 #   safety     nothing in a decoder switches Blood's checks off
 #   check      types
@@ -25,7 +25,8 @@
 #   corpus     over a thousand transcoded JPEG files with the native library, against libjpeg, libjxl and an exact version, and in WebAssembly against that
 #   safari     the same in Safari's engine
 #   host       web/jxl.mjs, the part that applications call
-#   damage     damaged files in WebAssembly; the second half never seen before
+#   damage     damaged files in WebAssembly, each followed by the same file without damage; the second half never seen before
+#   starts     damage to what the 1:8 image needs, on more files, never seen before
 #   random     pictures and settings that no run before had, with the native library
 cd "$(dirname "$0")/.."
 if [ -z "$1" ]; then scripts/test.sh htj2k; bad=$?; scripts/test.sh jxl && exit $bad; exit 1; fi
@@ -42,11 +43,12 @@ random() { build/pathology/py/bin/python -I bench/jxl/make-corpus.py random "$1"
 native_wavelet() { node bench/wasm.mjs wavelet check && ./build/native wavelet check; }
 # Side by side, but one job at a time in each lane, so that the computer stays usable. TIMES=1 shows when each one ran.
 if [ "$1" = jxl ]; then
-  all="safety check proofs tests tests-damaged tests-cut seeds more-seeds mutants corpus safari host damage more-damage random"
-  { job tests jxl_tests -k "small pictures"; job tests-damaged jxl_tests -k "damaged"; } &
+  all="safety check proofs tests tests-damaged tests-cut seeds more-seeds mutants corpus safari host damage more-damage starts random"
+  job tests jxl_tests -k "small pictures" &
+  job tests-damaged jxl_tests -k "damaged" &
   job tests-cut jxl_tests -k "beginning" &
   { job safety scripts/check-safety.sh; job check check jxl; job proofs scripts/check-proofs.sh jxl; job seeds jxl_tests --release --seeds 100:1000; job more-seeds jxl_tests --release --seeds $N:1000; } &
-  { THREADS=3 job corpus corpus; job safari safari; job host node scripts/check-jxl.mjs; THREADS=3 job random random $N; job damage node scripts/check-jxl.mjs damage 3000 1; job more-damage node scripts/check-jxl.mjs damage 3000 $N; } &
+  { THREADS=3 job corpus corpus; job safari safari; job host node scripts/check-jxl.mjs; THREADS=3 job random random $N; job damage node scripts/check-jxl.mjs damage 3000 1; job more-damage node scripts/check-jxl.mjs damage 3000 $N; job starts node scripts/check-jxl.mjs starts 200000 $N; } &
   THREADS=2 job mutants python3 -I scripts/mutants.py "$D" jxl &
 else
   all="safety check proofs tests tests-whole tests-damaged seeds more-seeds mutants more-mutants native wasm wavelet frames safari native-frames suites host fuzz more-fuzz"

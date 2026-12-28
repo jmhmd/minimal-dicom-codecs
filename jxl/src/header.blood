@@ -68,7 +68,7 @@ priv fn read_colours(d: [u8], mut b: Bits, mut h: Header) -> bool fails { JxlErr
 priv fn skip_profile(d: [u8], mut b: Bits, mut t: Tables) fails { JxlError } {
     let n = long_number(d, mut b)
     if n > WINDOW { fail .Unsupported }
-    let maps = CODE_MAPS + 8200
+    let maps = SMALL_MAPS
     let c = read_code(d, mut b, mut t, 41, maps)?
     let r = start(d, mut b, c, 0)
     let (a, z): (u64, u64) = (0, 0)
@@ -191,7 +191,7 @@ priv fn read_sections(d: [u8], mut b: Bits, mut t: Tables, mut h: Header) fails 
     if h.count > SECTIONS { fail .Unsupported }
     let sorted = flag(d, mut b)
     if sorted {
-        let maps = CODE_MAPS + 8200
+        let maps = SMALL_MAPS
         let c = read_code(d, mut b, mut t, 8, maps)?
         let r = start(d, mut b, c, 0)
         read_order(d, mut t, c, maps, mut r, 0, mut h.order[0..h.count])
@@ -209,6 +209,8 @@ priv fn read_sections(d: [u8], mut b: Bits, mut t: Tables, mut h: Header) fails 
     }
     aligned(mut b)
     if b.at > 8 * d.len() { fail .Short }
+    // The place of a bit has to fit into 32 bits.
+    if at + b.at / 8 > 0xfffffff { fail .Unsupported }
     let base = (b.at / 8).to_u32()
     if sorted {
         for i in 0u64..h.count {

@@ -9,17 +9,9 @@
 namespace jxl
 
 priv const POOL: u64 = 131200
-/// `Tables.maps` starts with a table for the loop over coefficients, see `fill_pairs`. There follow
-///   from CONTEXTS on the tables of coefficients' contexts, 8,192 for each of 4 passes,
-///   from CODE_MAPS up to MAPS those of all other contexts,
-///   and what tokens and coefficients are worth, see `fill_tokens`, `fill_worth` and `fill_values`.
-priv const CONTEXTS: u64 = 256
-priv const CODE_MAPS: u64 = 33024
-priv const MAPS: u64 = 41344
-priv const TOKENS: u64 = 41344
-priv const WORTH: u64 = 41472
-priv const FACTORS: u64 = 44544
-priv const VALUES: u64 = 49152
+/// `Tables.maps` has room for the contexts of two trees, 4,096 for each, from here on for those of smaller codes, and at the end for that of a map's code.
+priv const SMALL_MAPS: u64 = 8200
+priv const MAPS: u64 = 8320
 /// Numbers that a repetition can reach back.
 priv const WINDOW: u64 = 262144
 
@@ -29,13 +21,20 @@ priv struct Tables {
     used: u64
     /// Tokens from here on are marked as if bits followed, so that a reader in a hurry needs to check only one thing.
     marked: u64
-    /// Where the table of a context lies in the pool, and more.
-    maps: [u32; 65536]
+    /// Where the table of a context lies in the pool.
+    maps: [u32; 8320]
     window: [u32; 262144]
     /// Which table each context uses, while a map is read, and room for the maps of the code of a map.
     cluster: [u8; 8208]
     starts: [u32; 256]
     counts: [u16; 260]
+    logs: [u8; 260]
+    repeats: [u16; 260]
+    cut: [u16; 256]
+    add: [u16; 256]
+    other: [u8; 256]
+    under: [u8; 256]
+    over: [u8; 256]
     lengths: [u8; 32768]
     sorted: [u16; 32768]
 }
@@ -52,6 +51,7 @@ priv struct Code {
     distances: u64
     /// What `widened` needs, if that is the same for all tables, or else `NEVER`.
     same: u64
+    tables: u64
 }
 
 @derive(Copy)
@@ -95,12 +95,12 @@ priv fn read_form(d: [u8], mut b: Bits, log_alpha: u64) -> u64 fails { JxlError 
     split | (msb << 8) | (lsb << 16)
 }
 
-/// Reads the codes for `n` kinds of numbers. Their tables go to maps[to..to + n].
+/// Reads the codes for `n` kinds of numbers. Where their tables lie goes to maps[to..to + n], unless `to` is `NEVER`: `starts` and `cluster` say it too.
 priv fn read_code(d: [u8], mut b: Bits, mut t: Tables, n: u64, to: u64) -> Code fails { JxlError } { read_nested(d, mut b, mut t, n, to, 0)? }
 
 /// The map of contexts has a code of its own, that code can have a map for two contexts, and the code of that one has just one.
 priv fn read_nested(d: [u8], mut b: Bits, mut t: Tables, n: u64, to: u64, level: u64) -> Code fails { JxlError } {
-    let c = Code { log_alpha: 0, repeats: NEVER, least: 0, form: 0, distances: 0, same: 0 }
+    let c = Code { log_alpha: 0, repeats: NEVER, least: 0, form: 0, distances: 0, same: 0, tables: 0 }
     let n = n
     if flag(d, mut b) {
         if level == 2 { fail .Damaged }
@@ -111,7 +111,7 @@ priv fn read_nested(d: [u8], mut b: Bits, mut t: Tables, n: u64, to: u64, level:
     }
     // 8,192 contexts and one for distances, then two, then one.
     let own: u64 = if level == 0 { 0 } else { 8193 + 2 * level }
-    if own + n > (if level == 0 { 8193u64 } else { 8200u64 }) || to + n > MAPS { fail .Unsupported }
+    if own + n > (if level == 0 { 8193u64 } else { 8200u64 }) || (to != NEVER && to + n > MAPS) { fail .Unsupported }
     let clusters = if n > 1 { read_map(d, mut b, mut t, own, n, level)? } else { t.cluster[own] = 0
         1u64 }
     let marked = std.num.min(c.repeats, t.marked)
@@ -129,12 +129,16 @@ priv fn read_nested(d: [u8], mut b: Bits, mut t: Tables, n: u64, to: u64, level:
     } else {
         for i in 0u64..clusters { read_states(d, mut b, mut t, c.log_alpha, forms[i & 255].to_u64(), i, marked)? }
     }
-    for i in 0u64..n { t.maps[to + i] = t.starts[t.cluster[own + i].to_u64()] }
-    c.distances = t.maps[to + n - 1].to_u64()
+    if to != NEVER { for i in 0u64..n { t.maps[to + i] = t.starts[t.cluster[own + i].to_u64()] } }
+    c.distances = t.starts[t.cluster[own + n - 1].to_u64()].to_u64()
+    c.tables = clusters
     c
 }
 
+@overflow(wrap)
 priv fn read_map(d: [u8], mut b: Bits, mut t: Tables, own: u64, n: u64, level: u64) -> u64 fails { JxlError } {
+    assert own <= 8208 && n <= 8208 - own
+    if d.len() < 8 { fail .Short }
     if flag(d, mut b) {
         let wide = bits(d, mut b, 2)
         for i in 0u64..n { t.cluster[own + i] = bits(d, mut b, wide).to_u8() }
@@ -143,24 +147,49 @@ priv fn read_map(d: [u8], mut b: Bits, mut t: Tables, own: u64, n: u64, level: u
         // Tables for the map are in the way of nothing: they give their place to those of the code itself.
         let used = t.used
         let c = read_nested(d, mut b, mut t, 1, MAPS - 4, if n <= 2 { 2 } else { level + 1 })?
-        let r = start(d, mut b, c, 0)
-        let (base, order): (u64, [u8; 256]) = (t.maps[MAPS - 4].to_u64(), [0; 256])
-        for i in 0u64..256 { order[i] = i.to_u8() }
+        let (r, base) = (start(d, mut b, c, 0), t.maps[MAPS - 4].to_u64())
+        let form = t.pool[(base - 1) & 0x1ffff]
         let i: u64 = 0
         while i < n {
-            let v = number(d, mut t, c, base, mut r)
+            if r.copy > 0 {
+                // Runs of one number are the most common, and a processor waits for what it has only just stored.
+                let (some, one, from, to) = (std.num.min(r.copy, n - i), r.from + 1 == r.done, r.from, own + i)
+                assert to <= 8208 && some <= 8208 - to
+                let v = t.window[from & (WINDOW - 1)]
+                for k in 0u64..some {
+                    if !one { v = t.window[(from + k) & (WINDOW - 1)] }
+                    if v > 255 { r.state = BROKEN }
+                    t.window[(r.done + k) & (WINDOW - 1)] = v
+                    t.cluster[to + k] = v.to_u8()
+                }
+                r.from += some
+                r.done += some
+                r.copy -= some
+                i += some
+                continue
+            }
+            let x = token(d, t.pool, c.log_alpha, base, mut r.at, mut r.state)
+            let value = x & 0xffff
+            if value >= c.repeats {
+                repeat(d, mut t, c, value, mut r)
+                continue
+            }
+            let v = if (x & MORE) != 0 { widened(d, form, value, mut r.at) } else { value.to_u32() }
+            t.window[r.done & (WINDOW - 1)] = v
+            r.done += 1
             if v > 255 { r.state = BROKEN }
             t.cluster[own + i] = v.to_u8()
             i += 1
         }
         finish(d, mut b, c, r)?
         if to_front {
+            let order: [u8; 256] = [0; 256]
+            for i in 0u64..256 { order[i] = i.to_u8() }
             for i in 0u64..n {
-                let v = t.cluster[own + i].to_u64()
-                let x = order[v]
-                let k = v
+                let k = t.cluster[own + i].to_u64()
+                let x = order[k & 255]
                 while k > 0 {
-                    order[k] = order[k - 1]
+                    order[k & 255] = order[k - 1]
                     k -= 1
                 }
                 order[0] = x
@@ -172,9 +201,10 @@ priv fn read_map(d: [u8], mut b: Bits, mut t: Tables, own: u64, n: u64, level: u
     let (seen, most): ([bool; 256], u64) = ([false; 256], 0)
     for i in 0u64..n {
         let v = t.cluster[own + i].to_u64()
-        seen[v] = true
+        seen[v & 255] = true
         most = std.num.max(most, v)
     }
+    let most = most & 255
     for i in 0u64..most { if !seen[i] { fail .Damaged } }
     most + 1
 }
@@ -199,131 +229,170 @@ priv const LOGS: [u8; 128] = [
     0xa3, 0xb6, 0x73, 0x34, 0x63, 0x83, 0x93, 0x54, 0xa3, 0x44, 0x73, 0x14, 0x63, 0x83, 0x93, 0x24, 0xa3, 0x05, 0x73, 0x34, 0x63, 0x83, 0x93, 0x54, 0xa3, 0x44, 0x73, 0x14, 0x63, 0x83, 0x93, 0x24,
 ]
 
+/// `bits` and `short_length` for `read_counts`, which reads so many that calls would take longer than all else.
+@inline(always) @overflow(wrap)
+priv fn take_bits(d: [u8], mut at: u64, n: u64) -> u64 {
+    let v = peek(d, at) & ((1u64 << n) - 1)
+    at += n
+    v
+}
+@inline(always) @overflow(wrap)
+priv fn take_short(d: [u8], mut at: u64) -> u64 {
+    let raw = peek(d, at)
+    if (raw & 1) == 0 {
+        at += 1
+        return 0
+    }
+    let n = (raw >> 1) & 7
+    at += 4 + n
+    (1u64 << n) + ((raw >> 4) & ((1u64 << n) - 1))
+}
+
 /// The frequencies of all tokens, which add up to 4,096. Returns how many there are up to the last that occurs.
 @overflow(wrap)
-priv fn read_counts(d: [u8], mut b: Bits, mut counts: [u16; 260]) -> u64 fails { JxlError } {
+priv fn read_counts(d: [u8], mut b: Bits, mut t: Tables) -> u64 fails { JxlError } {
+    if d.len() < 8 { fail .Short }
+    let at = b.at
     let n: u64 = 0
-    if flag(d, mut b) {
-        let two = flag(d, mut b)
-        let x = short_length(d, mut b, 3)
+    if take_bits(d, mut at, 1) != 0 {
+        let two = take_bits(d, mut at, 1) != 0
+        let x = take_short(d, mut at) & 255
         if !two {
-            for i in 0u64..x { counts[i] = 0 }
-            counts[x] = 4096
+            for i in 0u64..x { t.counts[i] = 0 }
+            t.counts[x] = 4096
+            b.at = at
             return x + 1
         }
-        let y = short_length(d, mut b, 3)
+        let y = take_short(d, mut at) & 255
         if x == y { fail .Damaged }
         n = std.num.max(x, y) + 1
-        for i in 0u64..n { counts[i] = 0 }
-        counts[x] = bits(d, mut b, 12).to_u16()
-        counts[y] = 4096 - counts[x]
-    } else if flag(d, mut b) {
-        n = short_length(d, mut b, 3) + 1
-        for i in 0u64..n { counts[i] = (4096 / n + (if i < 4096 % n { 1 } else { 0 })).to_u16() }
+        for i in 0u64..n { t.counts[i] = 0 }
+        t.counts[x] = take_bits(d, mut at, 12).to_u16()
+        t.counts[y] = 4096 - t.counts[x]
+    } else if take_bits(d, mut at, 1) != 0 {
+        n = (take_short(d, mut at) & 255) + 1
+        for i in 0u64..n { t.counts[i] = (4096 / n + (if i < 4096 % n { 1 } else { 0 })).to_u16() }
     } else {
         let k: u64 = 0
-        while k < 3 && flag(d, mut b) { k += 1 }
-        let shift = (bits(d, mut b, k) | (1u64 << k)) - 1
+        while k < 3 && take_bits(d, mut at, 1) != 0 { k += 1 }
+        let shift = (take_bits(d, mut at, k) | (1u64 << k)) - 1
         if shift > 13 { fail .Damaged }
-        n = short_length(d, mut b, 3) + 3
-        let (logs, repeats): ([u8; 260], [u16; 260]) = ([0; 260], [0; 260])
+        n = take_short(d, mut at) + 3
+        if n > 260 { fail .Damaged }
         let (most, omitted): (u64, u64) = (0, 260)
         let i: u64 = 0
         while i < n {
-            let e = LOGS[peek(d, b.at) & 127].to_u64()
-            b.at += e & 15
-            logs[i] = (e >> 4).to_u8()
+            let e = LOGS[peek(d, at) & 127].to_u64()
+            at += e & 15
+            t.logs[i] = (e >> 4).to_u8()
             if e >> 4 == 13 {
-                let r = short_length(d, mut b, 3) + 4
-                repeats[i] = r.to_u16()
+                let r = take_short(d, mut at) + 4
+                t.repeats[i] = r.to_u16()
                 i += r
                 continue
             }
+            t.repeats[i] = 0
             if e >> 4 > most {
                 most = e >> 4
                 omitted = i
             }
             i += 1
         }
-        if omitted == 260 || (omitted + 1 < n && logs[omitted + 1] == 13) { fail .Damaged }
+        if omitted == 260 || (omitted + 1 < n && t.logs[omitted + 1] == 13) { fail .Damaged }
         let (sum, before, same): (u64, u64, u64) = (0, 0, 0)
         for i in 0u64..n {
-            if repeats[i] != 0 {
-                same = repeats[i].to_u64()
-                before = if i > 0 { counts[i - 1].to_u64() } else { 0 }
-            }
             let c: u64 = 0
             if same > 0 {
                 c = before
                 same -= 1
-            } else if i != omitted && logs[i] != 0 {
-                let log = logs[i].to_u64() - 1
+            } else if t.repeats[i] != 0 {
+                before = if i > 0 { t.counts[i - 1].to_u64() } else { 0 }
+                c = before
+                same = t.repeats[i].to_u64() - 1
+            } else if i != omitted && t.logs[i] != 0 {
+                let log = t.logs[i].to_u64() - 1
                 let less = (12 - log) >> 1
                 let extra = if shift == 0 || shift < less { 0u64 } else { std.num.min(log, shift - less) }
-                c = (1u64 << log) + (bits(d, mut b, extra) << (log - extra))
+                c = (1u64 << log) + (take_bits(d, mut at, extra) << (log - extra))
             }
-            counts[i] = c.to_u16()
+            t.counts[i] = c.to_u16()
             sum += c
         }
         if sum >= 4096 { fail .Damaged }
-        counts[omitted] = (4096 - sum).to_u16()
+        if omitted < 260 { t.counts[omitted] = (4096 - sum).to_u16() }
     }
-    while n > 1 && counts[n - 1] == 0 { n -= 1 }
+    b.at = at
+    if n > 260 { fail .Damaged }
+    while n > 1 && t.counts[n - 1] == 0 { n -= 1 }
     n
 }
 
+/// `from` is the first token that bits follow.
 @inline(always) @overflow(wrap)
-priv fn entry(freq0: u64, token0: u64, cut: u64, freq1: u64, token1: u64, add: u64, form: u64, marked: u64) -> u64 {
-    freq0 | (token0 << 13) | follows(token0, form, marked) | (cut << 22) | ((freq1 | (token1 << 13) | follows(token1, form, marked)) << 30) | (add << 52)
+priv fn entry(freq0: u64, token0: u64, cut: u64, freq1: u64, token1: u64, add: u64, from: u64) -> u64 {
+    let (more0, more1): (u64, u64) = (if token0 >= from { FOLLOWS } else { 0 }, if token1 >= from { FOLLOWS } else { 0 })
+    freq0 | (token0 << 13) | more0 | (cut << 22) | ((freq1 | (token1 << 13) | more1) << 30) | (add << 52)
 }
 
 /// Every entry has the same number of states. A token with fewer than that leaves room, which goes to one with more, in an order that the format sets.
 @overflow(wrap)
 priv fn read_states(d: [u8], mut b: Bits, mut t: Tables, log_alpha: u64, form: u64, i: u64, marked: u64) fails { JxlError } {
-    let n = read_counts(d, mut b, mut t.counts)?
+    let n = read_counts(d, mut b, mut t)?
     let (size, each) = (1u64 << log_alpha, 4096u64 >> log_alpha)
-    if n > size { fail .Damaged }
+    if n == 0 || n > size || size > 256 { fail .Damaged }
     let at = table(mut t, size, form, i)?
+    assert at <= POOL && size <= POOL - at
+    let from = std.num.min(1u64 << (form & 31), marked)
     if t.counts[n - 1] == 4096 {
-        for k in 0u64..size { t.pool[at + k] = entry(0, 0, 0, 4096, n - 1, each * k, form, marked) }
+        let more: u64 = if n - 1 >= from { FOLLOWS } else { 0 }
+        let first = (4096 | ((n - 1) << 13) | more) << 30
+        for k in 0u64..size { t.pool[at + k] = first | ((each * k) << 52) }
         return
     }
-    let (cut, add, other): ([u16; 256], [u16; 256], [u8; 256]) = ([0; 256], [0; 256], [0; 256])
-    let (under, over): ([u8; 256], [u8; 256]) = ([0; 256], [0; 256])
     let (unders, overs): (u64, u64) = (0, 0)
-    for k in 0u64..size {
-        let c = if k < n { t.counts[k].to_u64() } else { 0 }
-        cut[k & 255] = c.to_u16()
+    for k in 0u64..n {
+        let c = t.counts[k].to_u64()
+        t.cut[k & 255] = c.to_u16()
         if c > each {
-            over[overs & 255] = k.to_u8()
+            t.over[overs & 255] = k.to_u8()
             overs += 1
         } else if c < each {
-            under[unders & 255] = k.to_u8()
+            t.under[unders & 255] = k.to_u8()
             unders += 1
         }
+    }
+    for k in n..size {
+        t.cut[k & 255] = 0
+        t.under[unders & 255] = k.to_u8()
+        unders += 1
     }
     while overs > 0 {
         overs -= 1
         if unders == 0 { fail .Damaged }
         unders -= 1
-        let (o, u) = (over[overs & 255].to_u64(), under[unders & 255].to_u64())
-        let left = cut[o].to_u64() - (each - cut[u].to_u64())
-        cut[o] = left.to_u16()
-        other[u] = o.to_u8()
-        add[u] = left.to_u16()
+        let (o, u) = (t.over[overs & 255].to_u64() & 255, t.under[unders & 255].to_u64() & 255)
+        let left = t.cut[o].to_u64() - (each - t.cut[u].to_u64())
+        t.cut[o] = left.to_u16()
+        t.other[u] = o.to_u8()
+        t.add[u] = left.to_u16()
         if left < each {
-            under[unders & 255] = o.to_u8()
+            t.under[unders & 255] = o.to_u8()
             unders += 1
         } else if left > each {
-            over[overs & 255] = o.to_u8()
+            t.over[overs & 255] = o.to_u8()
             overs += 1
         }
     }
-    for k in 0u64..size {
-        let c = cut[k & 255].to_u64()
+    for k in 0u64..n {
+        let c = t.cut[k & 255].to_u64()
         let whole = c == each
-        let (c, o, a) = if whole { (0u64, k, 0u64) } else { (c, other[k & 255].to_u64(), add[k & 255].to_u64() - c) }
-        t.pool[at + k] = entry(if k < n { t.counts[k].to_u64() } else { 0 }, k, c, if o < n { t.counts[o].to_u64() } else { 0 }, o, a & 4095, form, marked)
+        let (c, o, a) = if whole { (0u64, k, 0u64) } else { (c, t.other[k & 255].to_u64() & 255, t.add[k & 255].to_u64() - c) }
+        t.pool[at + k] = entry(t.counts[k].to_u64(), k, c, if o < n { t.counts[o].to_u64() } else { 0 }, o, a & 4095, from)
+    }
+    for k in n..size {
+        let o = t.other[k & 255].to_u64() & 255
+        let a = t.add[k & 255].to_u64()
+        t.pool[at + k] = entry(0, k, 0, if o < n { t.counts[o].to_u64() } else { 0 }, o, a & 4095, from)
     }
 }
 
@@ -519,15 +588,7 @@ priv fn number(d: [u8], mut t: Tables, c: Code, base: u64, mut r: Reader) -> u32
             }
             return v
         }
-        r.copy = widened(d, c.form, value - c.repeats, mut r.at).to_u64() + c.least
-        let x = token(d, t.pool, c.log_alpha, c.distances, mut r.at, mut r.state)
-        let back = widened(d, t.pool[(c.distances - 1) & 0x1ffff], x & 0xffff, mut r.at).to_u64()
-        let back = if r.width == 0 { back + 1 } else if back >= 120 { back - 119 } else { nearby(back, r.width) }
-        let back = std.num.min(back, std.num.min(r.done, 1048576))
-        // Farther than the window: no file that is in scope comes near it.
-        if back > WINDOW { r.at = NEVER << 8 }
-        if back == 0 { for i in 0u64..std.num.min(r.copy, WINDOW) { t.window[i] = 0 } }
-        r.from = r.done - back
+        repeat(d, mut t, c, value, mut r)
     }
     let v = t.window[r.from & (WINDOW - 1)]
     r.from += 1
@@ -535,6 +596,20 @@ priv fn number(d: [u8], mut t: Tables, c: Code, base: u64, mut r: Reader) -> u32
     t.window[r.done & (WINDOW - 1)] = v
     r.done += 1
     v
+}
+
+/// The start of a repetition: how many numbers, and from where.
+@inline(never) @overflow(wrap)
+priv fn repeat(d: [u8], mut t: Tables, c: Code, value: u64, mut r: Reader) {
+    r.copy = widened(d, c.form, value - c.repeats, mut r.at).to_u64() + c.least
+    let x = token(d, t.pool, c.log_alpha, c.distances, mut r.at, mut r.state)
+    let back = widened(d, t.pool[(c.distances - 1) & 0x1ffff], x & 0xffff, mut r.at).to_u64()
+    let back = if r.width == 0 { back + 1 } else if back >= 120 { back - 119 } else { nearby(back, r.width) }
+    let back = std.num.min(back, std.num.min(r.done, 1048576))
+    // Farther than the window: no file that is in scope comes near it.
+    if back > WINDOW { r.at = NEVER << 8 }
+    if back == 0 { for i in 0u64..std.num.min(r.copy, WINDOW) { t.window[i] = 0 } }
+    r.from = r.done - back
 }
 
 /// The first distances stand for places close to the current one, given as columns and rows: 16 * (columns + 7) + rows.

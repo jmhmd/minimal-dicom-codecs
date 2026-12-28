@@ -27,7 +27,8 @@ priv fn decode_one(mut f: Decoder, d: [u8], reduce: u64, mut mem: [i16], mut out
 /// How often the status and the pixels were as they should be, how often not, and how often there was which status.
 priv struct Counts { good: u64, wrong: u64, status: [u64; 5] }
 
-/// Every eighth picture, because a debug build is slow: the eight seeds that Blood takes by itself get all of them. 0 as they are, 1 with damage, 2 cut short.
+/// Every eighth picture, because a debug build is slow: the eight seeds that Blood takes by itself get all of them. 0 as they are, 1 with damage, 2 cut short,
+/// 3 with damage to the coefficients alone, on which a picture fails half way through.
 priv fn run_frames(d: [u8], seed: u64, mode: u64) -> Counts {
     let f = decoder()
     let (mem, out): ([i16; 65536], [u8; 300000]) = ([0; 65536], [0; 300000])
@@ -41,10 +42,16 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> Counts {
         at = from + ((len + 3) & ~3u64)
         count += 1
         if count % 8 != seed % 8 { continue }
-        for reduce in 0u64..4 {
+        for round in 0u64..(if mode == 3 { 2 } else { 4 }) {
+            let reduce = if mode == 3 { 0 } else { round }
             let want = std.bytes.load_u32_le(d, from - 16 + 4 * reduce)
             for i in 0u64..len { coded[i] = d[from + i] }
             let used = len
+            if mode == 3 {
+                let info: [u32; 10] = [0; 10]
+                if want == 0 || try_info(mut f, coded[0..len], 0, mut info) != 0 { continue }
+                for _i in 0u64..r.range_u64(1, 4) { coded[r.range_u64(info[9].to_u64(), len)] = r.below(256).to_u8() }
+            }
             if mode == 1 {
                 for _i in 0u64..r.range_u64(1, 9) {
                     let k = r.range_u64(0, if r.below(2) == 0 { std.num.min(len, 64) } else { len })
@@ -63,6 +70,12 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> Counts {
             }
             let (status, size) = decode_one(mut f, coded[0..used], reduce, mut mem, mut out, mut r)
             n.status[status.to_u64()] += 1
+            // Whatever a damaged picture left behind, the next one is right.
+            if mode == 3 {
+                let (next, whole) = decode_one(mut f, d[from..from + len], reduce, mut mem, mut out, mut r)
+                status = next
+                size = whole
+            }
             // 0 stands for a picture that has to be refused.
             let right = if mode == 2 { status == 4 } else if want == 0 { status == 2 } else { status == 0 && hash(out[0..size]) == want }
             if right { n.good += 1 } else { n.wrong += 1 }
@@ -72,22 +85,27 @@ priv fn run_frames(d: [u8], seed: u64, mode: u64) -> Counts {
 }
 
 priv fn decoder() -> Decoder {
-    let code = Code { log_alpha: 0, repeats: 0, least: 0, form: 0, distances: 0, same: 0 }
-    let task = Task { stream: 0, pass: 0, side: 0, next: 0, last: 0, row: 0, top: 0, block: 0 }
+    let code = Code { log_alpha: 0, repeats: 0, least: 0, form: 0, distances: 0, same: 0, tables: 0 }
     Decoder {
-        t: Tables { pool: [0; 131200], used: 0, marked: 0, maps: [0; 65536], window: [0; 262144], cluster: [0; 8208], starts: [0; 256], counts: [0; 260], lengths: [0; 32768], sorted: [0; 32768] },
+        numbers: [0; 5120], values: [0; 16384], coefs: [0; 65536], pairs: [0; 65536], quick: [0; 32768], blocks: [0; 65568], streams: [0; 32], counts: [0; 131072],
+        t: Tables {
+            pool: [0; 131200], used: 0, marked: 0, maps: [0; 8320], window: [0; 262144], cluster: [0; 8208], starts: [0; 256], counts: [0; 260], logs: [0; 260], repeats: [0; 260],
+            cut: [0; 256], add: [0; 256], other: [0; 256], under: [0; 256], over: [0; 256], lengths: [0; 32768], sorted: [0; 32768],
+        },
+        sides: [0; 8192], at: [0; 1024], states: [0; 1024], asked: 0, taken: 0, failed: 0, fast: 0, form: 0,
+        tables: [0; 1024], logs: [0; 4], whole: [0; 1024],
         p: Planes {
-            v: [0; 262144], list: [Plane { at: 0, w: 0, h: 0, shift: 0 }; 4], nodes: [Node { property: 0, split: 0, left: 0, right: 0 }; 16384],
-            shared: 0, code, off: [0; 32784], trusts: [0; 1024], near: [0; 1024],
+            near: [0; 1024], trusts: [0; 2048], tokens: [0; 256], off: [0; 32768], v: [0; 262144],
+            list: [Plane { at: 0, w: 0, h: 0, shift: 0 }; 4], nodes: [Node { property: 0, split: 0, left: 0, right: 0 }; 16384],
+            told: 0, shared: 0, code,
         },
         h: Header {
             w: 0, h: 0, orientation: 0, grey: 0, ycc: 0, smooth: 0, half_w: 0, half_h: 0, across: 0, down: 0, groups: 0, groups_across: 0, areas: 0, areas_across: 0,
             passes: 0, needs: [0; 4], count: 0, from: [0; 8193], size: [0; 8193], order: [0; 8192],
         },
-        state: 0, reduce: 0, size: 0, unit: 0, steps: [0.0; 192], mean_steps: [0.0; 3], fine: 0.0, limits: [0; 48], limit_count: [0; 3], kinds: [0; 256], own: 0, logs: [0; 4],
-        pairs: [0; 4], filled: [0; 64], cases: [0; 16], less: 0.0, reach: [0; 1024], cover: [0; 256], coefs: [0; 16384], tasks: [task; 8], asked: 0, taken: 0, failed: 0, fast: 0, form: 0,
-        counts: [0; 131072], at: [0; 1024], states: [0; 1024], list: [0; 256], listed: [0; 2], means: [0; 3], means_across: [0; 3], contexts: 0, factors: [0; 3], factors_across: 0,
-        strips: [0; 3], stride: [0; 3], above: [0; 3], lines: 0, need: 0, turns: [0; 80],
+        state: 0, reduce: 0, size: 0, steps: [0.0; 192], mean_steps: [0.0; 3], fine: 0.0, limits: [0; 48], limit_count: [0; 3], kinds: [0; 256], own: 0,
+        used_kinds: 0, no_limits: false, ordered: [0; 4], means: [0; 3], means_across: [0; 3], contexts: 0, factors: [0; 3], factors_across: 0,
+        strips: [0; 3], stride: [0; 3], above: [0; 3], lines: 0, need: 0, turns: [0; 56], scratch: [0; 192],
     }
 }
 
@@ -104,6 +122,30 @@ test "damaged pictures never trap" (seed: u64) {
         let d = std.sys.Fs.read("testdata/frames.bin")?
         let n = run_frames(d.view_of(), seed, 1)
         assert n.status[1] + n.status[2] + n.status[4] > 5
+    }
+}
+
+test "damaged planes may have values of any size" {
+    let most: i32 = 2147483647
+    assert between(most, most - 2, most - 1) == most - 1 && between(0 - most, 0 - most, 0 - most) == 0 - most
+}
+
+test "a damaged block may ask for more coefficients than there are" {
+    let f = decoder()
+    f.asked = 1
+    // One place is left, and five more numbers that are not 0.
+    let (table, row): (u32, u64) = (0, (1u64 << 48) | (5u64 << 56) | 1)
+    put_any(mut f, mut table, mut row, 0)
+    assert f.failed == 0 && (row & STOP) == 0
+    put_any(mut f, mut table, mut row, 0)
+    assert f.failed == 1 && (row & STOP) != 0
+}
+
+test "a picture is right after a damaged one" (seed: u64) {
+    provide { std.sys.Host } {
+        let d = std.sys.Fs.read("testdata/frames.bin")?
+        let n = run_frames(d.view_of(), seed, 3)
+        assert n.status[1] > 0 && n.wrong == 0
     }
 }
 

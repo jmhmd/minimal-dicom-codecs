@@ -16,61 +16,64 @@ pictures, Chrome, Safari's engine, sizes and memory. No phone and no other proce
 
 | | full size | 1:2 | 1:4 | 1:8 | full size, native |
 |---|--:|--:|--:|--:|--:|
-| **JPEG XL with steps, this decoder** | 3.3 | 2.0 | 1.2 | 0.35 | 2.4 |
-| JPEG XL with steps, libjxl | 4.5 | – | – | – | 3.5 |
-| **JPEG XL, plain, this decoder** | 2.4 | 2.0 | 1.9 | 0.35 | 1.8 |
-| JPEG XL, plain, libjxl | 4.0 | – | – | – | 3.2 |
-| HTJ2K of the same size, this repo's | 1.5 | 0.51 | 0.13 | 0.05 | 1.2 |
-| HTJ2K of the same size, OpenJPH | 4.5 | 1.4 | 0.38 | 0.12 | 3.1 |
-| JPEG, libjpeg-turbo | – | – | – | – | 0.96 |
+| **JPEG XL with steps, this decoder** | 2.0 | 1.5 | 0.89 | 0.28 | 1.5 |
+| JPEG XL with steps, libjxl | 4.7 | – | – | – | 3.6 |
+| **JPEG XL, plain, this decoder** | 1.6 | 1.6 | 1.4 | 0.28 | 1.3 |
+| JPEG XL, plain, libjxl | 4.2 | – | – | – | 3.3 |
+| HTJ2K of the same size, this repo's | 1.6 | 0.53 | 0.14 | 0.04 | 1.2 |
+| HTJ2K of the same size, OpenJPH | 4.3 | 1.3 | 0.37 | 0.11 | 3.1 |
+| JPEG, libjpeg-turbo | – | – | – | – | 0.98 |
 
 *With steps* means coded with `--progressive_ac`, so that 1:2 and 1:4 need only a part of the file. libjxl has no smaller sizes for these files.
 
 ### How fast it gets
 
-- **Against libjxl:** 1.3 to 2.0 times as fast in WebAssembly and 1.5 to 2.3 times natively. The lead is largest for ultrasound and for plain files. The
-  download is 30 KB instead of 391 KB.
-- **Against this repo's HTJ2K decoder, with files of the same size:** files with steps take twice as long at full size and 3 to 12 times as long at smaller
-  sizes, plain ones 1.3 to 1.7 times as long at full size. OpenJPH is slower with these HTJ2K files than this decoder with JPEG XL, by a factor of 1.2 to
-  1.7.
-- **Against what HTJ2K costs:** HTJ2K files of that size have lost quality a second time (they are 35 to 45 dB from the JPEG's pixels). HTJ2K without loss
-  is about as fast, but 3 to 5 times as large as the JPEG. JPEG XL with steps is 8 to 28% smaller than the JPEG and loses nothing.
+- **Against libjxl:** 2.3 to 2.8 times as fast in WebAssembly and 2.4 to 2.9 times natively. The lead is largest for ultrasound and for plain files. The
+  download is 37 KB instead of 391 KB.
+- **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.2 to 2.5 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.2
+  to 1.3 times as fast, but it seems to use several threads there.
+- **Against this repo's HTJ2K decoder, with files of the same size:** plain files take about as long at full size, 0.95 to 1.26 times. Those with steps take 1.2
+  to 1.5 times as long, and 2 to 10 times at smaller sizes. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
+- **Against what HTJ2K costs:** HTJ2K files of that size have lost quality a second time (they are 35 to 45 dB from the JPEG's pixels). HTJ2K without
+  loss takes about the same time, but 3 to 5 times as many bytes as the JPEG. JPEG XL with steps is 8 to 28% smaller than the JPEG and loses nothing.
 - **The ceiling is the entropy coding.** Every coefficient has to wait for the one before, and so does every value of the 1:8 image. These two parts take
-  about three quarters of the time: 1.3 ms of a plain tile natively, when the HTJ2K decoder needs 1.2 ms for everything. So even if pixels cost nothing,
-  JPEG XL would not be faster. What SIMD speeds up, the inverse DCT and colours, is down to a fifth. Reading two streams in turns on one core gained 5.5 to
-  9%.
-- **It is fast enough to use:** 420 frames of 640 x 480 ultrasound per second in WebAssembly, or 300 tiles of 512 x 512. Safari's engine is as fast as
-  Chrome's, and a quarter slower at 1:8.
+  about three quarters of the time for a tile, and what SIMD speeds up, the inverse DCT and colours, a sixth. What helps is to read up to four streams in turns
+  on one core. That takes a quarter less time for a tile of 512 x 512 than one after the other, but a plain file of up to 256 x 256 has only one stream.
+- **It is fast enough to use:** 600 frames of 640 x 480 ultrasound per second in WebAssembly, or 500 tiles of 512 x 512. Safari's engine is as fast as
+  Chrome's, but for 1:8, where it takes 6 to 9% longer.
 
 The targets set before the start:
 
 | | Target | Result, WebAssembly and native |
 |---|---|---|
-| A 512 px tile against libjxl | at least 2 times as fast | **missed:** 1.4 and 1.5 with steps, 1.7 and 1.8 plain |
-| The same against HTJ2K at the same size | as fast | **missed:** takes 2.1 and 2.0 times as long with steps, 1.6 and 1.5 plain |
-| 1:8 against full size | at least 5 times as fast | met: 9.3 and 8.5 |
-| Size of the module | well below libjxl's | met: 58 KB instead of 1,093 KB |
+| A 512 px tile against libjxl | at least 2 times as fast | met: 2.3 and 2.4 with steps, 2.6 and 2.6 plain |
+| The same against HTJ2K at the same size | as fast | **missed** with steps: takes 1.3 and 1.3 times as long. Nearly met plain: 1.03 and 1.04 |
+| 1:8 against full size | at least 5 times as fast | met: 7.1 and 6.7 |
+| Size of the module | well below libjxl's | met: 80 KB instead of 1,093 KB |
 
 ### One format or two
 
 Two: JPEG files as JPEG XL, everything else as HTJ2K. This decoder does not take lossless images, because what it does read already shows that they would
-be far slower. The 1:8 image in these files is a small image without loss. In the largest picture, natively and after all tuning, it takes 21 ns per value
-with libjxl's usual predictor, and 12 ns with the fast one of `--faster_decoding=1`. Lossless HTJ2K takes 1.1 ns per sample.
+be far slower. The 1:8 image in these files is a small image without loss. In the largest picture, natively and after all tuning, it takes 18 ns per value
+with libjxl's usual predictor, and 10.5 ns with the fast one of `--faster_decoding=1`. Lossless HTJ2K takes 1.2 ns per sample.
 
 That fits earlier measurements of [whole images without loss](../PATHOLOGY-RESEARCH.md#images-without-loss) in WebAssembly: libjxl took 17 to 45 times as
-long as the HTJ2K decoder for files of the usual setting, and 4 to 7 times for those of the fastest one. With this decoder's lead over libjxl, the latter
-would still be 2 to 5 times (calculated).
+long as the HTJ2K decoder for files of the usual setting, and 4 to 7 times for those of the fastest one. If this decoder's lead over libjxl held there too, the
+latter would still take 1.4 to 3 times as long (calculated).
 
 ### Which files to make
 
 | `cjxl --lossless_jpeg=1` and | Size | Decoding |
 |---|---|---|
-| nothing else | smallest | fastest at full size, but 1:2 and 1:4 need the whole file |
-| `--progressive_ac` | 1 to 7% larger | takes a quarter to a third longer at full size. 1:4 needs 21 to 44% of the JPEG's bytes, 1:2 37 to 62% |
-| `--progressive_ac --faster_decoding=1` | up to 3% larger again | 3 to 10% faster than that, and 1:8 by a third |
+| nothing else | smallest | fastest at full size, but 1:2 and 1:4 need the whole file and take nearly as long |
+| `--progressive_ac` | 1 to 7% larger | takes 14 to 30% longer at full size. 1:4 needs 21 to 44% of the JPEG's bytes, 1:2 37 to 62% |
+| `--progressive_ac --faster_decoding=1` | up to 3% larger again | takes 6 to 11% less time than that, and 33 to 43% less at 1:8 |
 
 1:8 needs the first 6 to 20% in all of them. Steps pay off if a viewer asks for parts of files. For small tiles that load as a whole, plain files do
 better.
+
+Leave `--effort` at its default of 7. For 17 plain files, 8 to 10 changed the size by 1% at most, but decoding took 1.3 to 2.1 times as long, and 2.1 to 2.4
+times at 1:8.
 
 ## Using it
 
@@ -102,7 +105,7 @@ What an application has to do itself:
 Without the host: the module exports `memory`, `jb_decoder_size`, `jb_frame_info` and `jb_frame`, and has no allocator. It takes the bare codestream, so
 what is in a file's `jxlc` or `jxlp` boxes has to be put together first, without the four bytes that number a `jxlp`.
 
-1. Give it `jb_decoder_size()` zeroed bytes (4.3 MB, much of which stays untouched) as `state`, aligned to 16. Reuse them for every picture.
+1. Give it `jb_decoder_size()` zeroed bytes (4.7 MB, much of which stays untouched) as `state`, aligned to 16. Reuse them for every picture.
 2. `jb_frame_info(state, data, data_len, reduce, info, 10)` writes ten 32-bit words: width, height, components, orientation, bytes of output, 16-bit words
    of scratch memory, and how many bytes of `data` it takes for each of the four sizes, the full one first.
 3. `jb_frame(state, data, data_len, scratch, scratch_words, out, out_len)`, right after that, writes the picture. `scratch` should be aligned to 16.
@@ -122,14 +125,11 @@ and `--jpeg_reconstruction_cfl=0`, in a container or bare:
 It refuses files made with `--qprogressive_ac`, JPEG files whose two colours differ in size, and everything that did not start as a JPEG file: lossless
 images, other sizes of blocks, more than 8 bits, transparency, animations, filters, patches, splines and noise.
 
-**A known gap:** the format lets several passes add to the same coefficient. libjxl only does that with `--qprogressive_ac`, which the headers show. A file
-from another encoder that does it without telling would decode, but wrongly, because here the last pass counts.
-
 ## What was left out
 
 - **A preview at full size.** It holds nothing that the smaller picture does not. Let the canvas or the GPU enlarge that.
-- **Going on with a decode when more data arrives.** Each size starts from the beginning. All four one after the other take twice as long as the full one
-  alone.
+- **Going on with a decode when more data arrives.** Each size starts from the beginning. All four one after the other take 2 to 2.5 times as long as the full
+  one alone.
 - **Parts of a picture.** Squares of 256 pixels are coded independently, so it could be added. Tiled slides do not need it.
 - **Rebuilding the JPEG file.** libjxl does that, on the server.
 - **A module without SIMD.** Browsers have had it since 2023: Chrome 91, Firefox 89, Safari 16.4.
@@ -138,30 +138,35 @@ from another encoder that does it without telling would decode, but wrongly, bec
 
 ## What the design does
 
-1. Reads two streams in turns, because one leaves the processor waiting: those of two groups, or two passes of one. Only plain files of up to 256 x 256
-   pixels have a single stream.
-2. Looks up both tables that the next coefficient may need before it is known, so that there is no branch on whether it is zero.
+1. Reads up to four streams in turns, one number each, because one leaves the processor waiting. Each group of 256 x 256 pixels has one for every pass. Two rows
+   of groups go together, so a plain tile of 512 x 512 has four.
+2. Avoids branches that a processor cannot guess. Both tables that the next coefficient may need are looked up before it is known, and the number at the start
+   of a block is a step like any other.
 3. Gets coefficients out of a table, multiplied already and with their place in the block.
-4. Replaces the decision trees by a table where they look at one property only, as libjxl's do for the 1:8 image.
+4. Replaces the decision trees by a table where they look at one property only, as libjxl's do for the 1:8 image. In planes where nearly all values are the
+   same, it counts on the next one being so too.
 5. Goes through a picture in rows of blocks across all groups, so scratch memory grows with the width only.
 6. Computes the inverse DCT in 16-bit numbers that count 64ths of a brightness step. The coefficients come with factors that leave one multiplication per
-   input of a rotation. Smaller sizes have transforms of their own.
+   input of a rotation. Blue and red mostly have nothing beyond the first 4 x 4 coefficients, and then go through it together, in registers all the way.
+   Smaller sizes have transforms of their own.
 7. Checks bounds with masks into arrays of fixed size, which Blood can prove to be enough. `scripts/check-proofs.sh` makes sure that no checks come back.
 
 ## Checks
 
-`scripts/test.sh jxl` runs them all, in about 50 seconds. `TIMES=1` shows how long each takes.
+`scripts/test.sh jxl` runs them all, in about 65 seconds. `TIMES=1` shows how long each takes.
 
-- Blood's own tests: 50 small pictures at every size, as they are, damaged at random, and cut off at the last byte that a size needs and before.
-- 1,128 transcodes of 297 JPEG files, natively (`scripts/verify-jxl.sh`): slides, tissue, ultrasound, radiology, and pictures drawn to be difficult. Every
+- Blood's own tests: 53 small pictures at every size, as they are, damaged at random, and cut off at the last byte that a size needs and before. Also whether
+  they are right after a damaged one.
+- 1,144 transcodes of 299 JPEG files, natively (`scripts/verify-jxl.sh`): slides, tissue, ultrasound, radiology, and pictures drawn to be difficult. Every
   coefficient has to equal the one that libjpeg reads from the JPEG file. Pixels are compared with libjxl, and at all sizes with an exact calculation from
   the coefficients. They are at most 1.27 steps off before rounding, so no value differs by more than 1 afterwards. Every transcode gave its JPEG back byte
   for byte.
 - The same files in WebAssembly have to give the same pixels, in V8 and in Safari's engine.
 - 250 new random pictures and settings in each run. Before this version was finished, 12,000 files of that kind were right, at most 1.35 steps off.
-- 6,000 damaged files, half of them new in each run, must give an error or a picture, never a trap.
+- 6,000 damaged files, half of them new in each run, must give an error or a picture, never a trap, and the same file without damage has to be right afterwards.
+  200,000 more, all new, have the damage in the first bytes, which hold most of a file's structure.
 - `scripts/check-jxl.mjs` tests `web/jxl.mjs`: containers, how much of a file each size needs, inputs, errors and release.
-- `scripts/mutants.py` plants 48 bugs and expects each to be caught.
+- `scripts/mutants.py` plants 61 bugs and expects each to be caught.
 - `scripts/check-safety.sh` rejects `std.Unsafe` and similar escape hatches.
 
 ## Running it

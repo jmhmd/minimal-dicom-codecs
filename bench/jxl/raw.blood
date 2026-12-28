@@ -16,6 +16,7 @@ priv fn raw(mut f: Decoder, d: [u8], mut m: [i16], mut out: [i16]) fails { JxlEr
     f.t.used = 0
     f.t.marked = NEVER
     f.p.shared = 0
+    f.p.told = NEVER
     let b = Bits { at: 8 * f.h.from[0].to_u64() }
     read_global(mut f, d, mut b)?
     for g in 0u64..f.h.areas {
@@ -24,39 +25,33 @@ priv fn raw(mut f: Decoder, d: [u8], mut m: [i16], mut out: [i16]) fails { JxlEr
     }
     if !single { b.at = 8 * f.h.from[1 + f.h.areas].to_u64() }
     read_tables(mut f, d, mut b, passes)?
-    fill_worth(mut f, 0.0, [1.0, 1.0, 1.0])
-    for p in 0u64..passes {
-        for c in 0u64..3 {
-            let at = 64 * (4 * p + c)
-            for k in 1u64..64 {
-                fill_row(mut f, at + 64 - k, ZIGZAG[f.h.order[192 * p + 64 * c + k].to_u64() & 63].to_u64(), 1.0)
-            }
-        }
-    }
-    prepare(mut f, passes)
-    let (rows, per_group) = (f.h.down >> f.h.half_h, 32u64 >> f.h.half_h)
+    // With these, everything is multiplied by 1. What `worth` takes away is less than a half and gets lost in rounding.
+    for i in 0u64..192 { f.steps[i] = 1.0 / (gain(f.h, i / 64) * SCALE8[(i / 8) % 8] * SCALE8[i % 8]) }
+    fill_values(mut f, passes)
+    prepare(mut f)
+    let (rows, high, groups) = (f.h.down >> f.h.half_h, 32u64 >> f.h.half_h, f.h.groups_across)
     let (cw, ch) = (f.h.across >> f.h.half_w, f.h.down >> f.h.half_h)
     let starts = [64 * f.h.across * f.h.down, 0, 64 * (f.h.across * f.h.down + cw * ch)]
     for j in 0u64..rows {
-        if j % per_group == 0 { start_groups(mut f, d, b, j / per_group, passes) }
-        for g in 0u64..f.h.groups_across {
-            decode_groups(mut f, d, m, g, 1, passes, j, j % per_group == 0)?
-            let which = list_of(f, g)
-            for i in 0u64..f.listed[which] {
-                let e = f.list[128 * which + i].to_u64()
-                let (n, x, c, y) = (e & 127, (e >> 8) & 31, (e >> 16) & 3, (e >> 18) & 1)
-                let (dx, dy) = if c == 1 { (0u64, f.h.half_h) } else { (f.h.half_w, 0u64) }
-                let (row, column) = ((j << dy) + y, ((32 * g) >> dx) + x)
-                let to = starts[c] + 64 * (row * (if c == 1 { f.h.across } else { cw }) + column)
-                for k in 0u64..64 {
-                    out[to + k] = f.coefs[64 * n + k]
-                    f.coefs[64 * n + k] = 0
+        if j % high == 0 { start_groups(mut f, d, b, j / high * groups, groups, passes) }
+        for g in 0u64..groups {
+            decode_groups(mut f, d, m, g, 1, j, 1, passes, j % high == 0)?
+            for c in 0u64..3 {
+                let (dx, dy, across) = if c == 1 { (0u64, f.h.half_h, f.h.across) } else { (f.h.half_w, 0u64, cw) }
+                for y in 0u64..1 + dy {
+                    for x in 0u64..std.num.min(across - ((32 * g) >> dx), 32 >> dx) {
+                        let (n, row, column) = ([64u64, 0, 96][c] + 32 * y + x, (j << dy) + y, ((32 * g) >> dx) + x)
+                        let to = starts[c] + 64 * (row * across + column)
+                        for k in 0u64..64 {
+                            out[to + k] = f.coefs[64 * n + k]
+                            f.coefs[64 * n + k] = 0
+                        }
+                        out[to] = m[f.means[c] + row * f.means_across[c] + column]
+                    }
                 }
-                out[to] = m[f.means[c] + row * f.means_across[c] + column]
-                f.cover[n] = 0
             }
         }
-        if j % per_group == per_group - 1 || j + 1 == rows { finish_groups(f, d, passes, j / per_group)? }
+        if j % high == high - 1 || j + 1 == rows { finish_groups(f, d, j / high * groups, groups, passes)? }
     }
     let at = 64 * (f.h.across * f.h.down + 2 * cw * ch)
     let n = f.factors[2] - f.factors[0]

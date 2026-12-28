@@ -10,7 +10,7 @@ import { codestream, hash } from "../bench/jxl/common.mjs";
 const CHOICE = {
   "fix-444": "plain prog fd1 e1 e3 e8 e9 fd4 q nocfl", "fix-420": "plain prog fd1 e1 e9", "fix-422": "plain prog", "fix-440": "plain prog", "fix-grey": "plain prog e1 e9",
   "fix-rgb": "plain prog e9", "fix-wide": "plain prog centre", "fix-tall": "prog centre e1", "fix-dot": "plain prog", "fix-small": "prog", "fix-noise": "plain e1", "fix-icc": "plain", "fix-turned": "plain",
-  "fix-shades": "plain fd1 e3 e8 e9 e10", "fix-fine": "plain prog e1", "fix-same": "prog", "fix-odd": "plain",
+  "fix-shades": "plain fd1 e3 e8 e9 e10", "fix-high": "plain prog", "fix-high-grey": "prog", "fix-fine": "plain prog e1", "fix-same": "prog", "fix-odd": "plain",
 };
 const decoder = await createDecoder(readFileSync("build/dist/jxl.wasm")), parts = [];
 for (const [name, forms] of Object.entries(CHOICE)) for (const form of forms.split(" ")) {

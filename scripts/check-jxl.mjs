@@ -1,7 +1,9 @@
 // Checks build/dist/jxl.wasm through web/jxl.mjs, the part of the JPEG XL decoder that applications call.
 //   node scripts/check-jxl.mjs                        every way to hand over a module and a file, every size and how much of a file it takes, errors
 //   node scripts/check-jxl.mjs same                   the whole corpus gives the same pixels as the native library, whose hashes scripts/verify-jxl.sh leaves behind
-//   node scripts/check-jxl.mjs damage [COUNT] [SEED]  files of the corpus with random damage give an error or a picture, never a trap, and never take long
+//   node scripts/check-jxl.mjs damage [COUNT] [SEED]  files of the corpus with random damage give an error or a picture, never a trap, and never take long, and
+//                                                     the same file without damage is right afterwards
+//   node scripts/check-jxl.mjs starts [COUNT] [SEED]  the same without the last part, for what the 1:8 image needs: most of a file's structure in few bytes
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { codestream, hash } from "../bench/jxl/common.mjs";
@@ -69,10 +71,11 @@ async function host() {
   console.log(`ok: ${pictures.length} pictures at ${count} sizes through the host, what each size needs, containers, errors, and release`);
 }
 
+const known = () => readFileSync(`${CORPUS}/hashes.txt`, "utf8").trim().split("\n").map((line) => line.match(/^hash (\S+) (\d+) (\d+) (\d+) (\d+)$/).slice(1));
+
 async function same() {
   const decoder = await createDecoder(wasm); let files = 0, wrong = 0;
-  for (const line of readFileSync(`${CORPUS}/hashes.txt`, "utf8").trim().split("\n")) {
-    const [, name, ...hashes] = line.match(/^hash (\S+) (\d+) (\d+) (\d+) (\d+)$/);
+  for (const [name, ...hashes] of known()) {
     const bytes = readFileSync(`${CORPUS}/${name}.jxl`); files++;
     for (let reduce = 0; reduce < 4; reduce++) if (hash(decoder.decode(bytes, { reduce }).pixels) !== +hashes[reduce]) { console.log(`${name} at 1:${1 << reduce} differs`); wrong++; }
   }
@@ -80,23 +83,43 @@ async function same() {
   console.log(`ok: ${files} files give the same pixels as the native library, at every size`);
 }
 
+// Random numbers below n. A failure can be seen again from the state before it.
+let s = +(second ?? 1);
+const below = (n) => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % n; };
+const small = () => readdirSync(CORPUS).filter((n) => n.endsWith(".jxl") && statSync(`${CORPUS}/${n}`).size < 40000);
+const harm = (bytes, at) => { bytes[at] = below(2) ? below(256) : bytes[at] ^ (1 << below(8)); };
+
 async function damage() {
-  let s = +(second ?? 1); const next = () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (t ^ (t >>> 14)) >>> 0; }, below = (n) => next() % n;
-  const names = readdirSync(CORPUS).filter((n) => n.endsWith(".jxl") && statSync(`${CORPUS}/${n}`).size < 40000), ended = {}; let slowest = 0, decoder = await createDecoder(wasm);
+  const names = small(), right = new Map(known().map(([name, ...hashes]) => [`${name}.jxl`, hashes])), ended = {}; let slowest = 0, decoder = await createDecoder(wasm);
   for (let i = 0; i < +(first ?? 3000); i++) {
-    const name = names[below(names.length)], bytes = Buffer.from(codestream(readFileSync(`${CORPUS}/${name}`))), from = s;
+    const name = names[below(names.length)], whole = codestream(readFileSync(`${CORPUS}/${name}`)), bytes = Buffer.from(whole), from = s;
     // Headers and tables come first, and most of what can go wrong is there.
     const area = [bytes.length, 60, 300, 2000][below(4)];
-    for (let k = 1 + below(6); k > 0; k--) { const at = below(Math.min(area, bytes.length)); bytes[at] = below(2) ? below(256) : bytes[at] ^ (1 << below(8)); }
+    for (let k = 1 + below(6); k > 0; k--) harm(bytes, below(Math.min(area, bytes.length)));
     const input = below(4) ? bytes : bytes.subarray(0, below(bytes.length)), reduce = below(4), start = performance.now(); let end = "a picture";
     try { decoder.decode(input, { reduce }); } catch (e) { if (!(e instanceof FrameError)) throw new Error(`${name}, picture ${i}, seed ${from}: ${e.message}`, { cause: e }); end = e.reason; }
     slowest = Math.max(slowest, performance.now() - start); ended[end] = (ended[end] ?? 0) + 1;
+    if (right.has(name)) assert.equal(hash(decoder.decode(whole, { reduce }).pixels), +right.get(name)[reduce], `${name} at 1:${1 << reduce} is wrong after picture ${i}, seed ${from}`);
     if (i % 500 === 499) decoder = await createDecoder(wasm);
   }
   assert.ok(slowest < 5000, `one took ${slowest} ms`);
   console.log(`ok: ${Object.entries(ended).map(([k, n]) => `${n} ${k}`).join(", ")}; the slowest took ${slowest.toFixed(0)} ms`);
 }
 
+async function starts() {
+  const decoder = await createDecoder(wasm), count = +(first ?? 200000), files = []; let shown = 0;
+  for (const name of small()) {
+    const whole = codestream(readFileSync(`${CORPUS}/${name}`));
+    try { files.push([name, whole.subarray(0, decoder.breakpoints(whole)[3])]); } catch { /* One that has to be refused. */ }
+  }
+  for (let i = 0; i < count; i++) {
+    const from = s, [name, start] = files[below(files.length)], bytes = Buffer.from(start), near = below(Math.min(400, bytes.length));
+    for (let k = 1 + below(4); k > 0; k--) harm(bytes, Math.min(bytes.length - 1, near + below(24)));
+    try { decoder.decode(bytes, { reduce: 3 }); shown++; } catch (e) { if (!(e instanceof FrameError)) throw new Error(`${name}, picture ${i}, seed ${from}: ${e.message}`, { cause: e }); }
+  }
+  console.log(`ok: ${count} damaged starts, ${shown} of them still pictures`);
+}
+
 if (!what) await host();
 else if (!existsSync(CORPUS)) console.log("skipped: there is no corpus, see bench/jxl/make-corpus.py");
-else await { same, damage }[what]();
+else await { same, damage, starts }[what]();

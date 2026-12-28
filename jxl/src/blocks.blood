@@ -1,53 +1,43 @@
 // The coefficients. Blocks of 8 x 8 follow each other in groups of 32 x 32, each group with a stream of its own for every pass. A block starts with how many
 // of its coefficients are not zero. They follow in an order that starts with the lowest frequencies, and end with the last that is not zero.
 //
-// What a number means depends on the one before, so nothing but the next number can ever be read. The context of a coefficient depends only on whether the one
-// before was zero, so both tables that it may need are looked up in advance, and there is no branch on that. Coefficients come out of a table too, multiplied
-// already, together with their place in the block. Zeros all go to the place of the mean, which is not part of the stream.
+// What a number means depends on the one before, so nothing but the next number of a stream can ever be read. But the processor can work on several streams
+// at a time, if it never has to guess which way a branch goes. So up to four take turns, one number each, and the number at the start of a block is a step
+// like any other. The context of a coefficient depends only on whether the one before was zero, so both tables that it may need are looked up together. Small
+// coefficients come out of a table, multiplied already, together with their place in the block. Zeros all go to the place of the mean, which is not part of
+// the stream.
 namespace jxl
 
-/// Streams of one row of groups: 256 across, times 4 passes.
-priv const STREAMS: u64 = 1024
-
-/// What a loop over coefficients keeps in registers. Two of these are all that fit, with some of the numbers in pairs. Nothing may take the address of one,
-/// or all of it goes to memory after each coefficient.
+/// What the loops keep in registers for each stream. Nothing may take the address of one in there, or all of it goes to memory after each number.
 @derive(Copy)
 @repr(C)
 priv struct Lane {
-    at: u64
-    state: u64
-    /// The table of the next number, in the lower half.
-    table: u64
-    /// That of the number after it: in the lower half if the next one is zero, in the upper half if not.
-    pair: u64
-    /// Three numbers, so that a single subtraction makes the step to the next coefficient, and the end of a block shows in the sign:
-    /// from bit 0 on the row of its values, see `fill_values`, from bit 48 on how many more numbers a block can have, which only matters in damaged files,
-    /// and from bit 56 on how many of them are not zero, less 1.
+    /// In 32 bits, which are faster in WebAssembly. `read_sections` takes care that they suffice.
+    at: u32
+    state: u32
+    /// From bit 0 on 128 times the table of the next number, and from bit 16 on what makes a row the place of its pair in `f.pairs`. When a lane stops for a
+    /// token that is too large for the loops, that waits in the lowest bits.
+    table: u32
+    /// In a block several numbers, so that a single subtraction makes the step to the next coefficient, and the end of the block shows in the sign: from
+    /// bit 0 on the row of its values, see `fill_values`, from bit 16 on the place of the block after it in `f.blocks`, from bit 29 on where its
+    /// coefficients go, from bit 48 on how many more numbers a block can have, which only matters in damaged files, and from bit 56 on how many of them are
+    /// not zero, less 1. Before a block `START`, and from bit 16 on its own place in `f.blocks`.
     row: u64
-    /// From bit 0 on what makes a row the place of its pair of tables, from bit 32 on where the block's coefficients go.
-    block: u64
-    task: u64
 }
 /// The steps in `Lane.row`.
 priv const ZERO: u64 = 0x0001000000000001
 priv const OTHER: u64 = 0x0101000000000001
+priv const START: u64 = 0x8000000000000000
+/// Set in a row that needs `attend`.
+priv const STOP: u64 = 0x0000200000000000
+/// The row of a lane without a stream.
+priv const DEAD: u64 = 0xffffffffffffffff
 
-/// The part of one stream that is in one row of blocks.
-@derive(Copy)
-@repr(C)
-priv struct Task {
-    stream: u64
-    pass: u64
-    /// 0 or 1, for the first and the second half of the memory for coefficients.
-    side: u64
-    /// Blocks from `next` up to `last` in the list.
-    next: u64
-    last: u64
-    /// Where the row's contexts start.
-    row: u64
-    top: u64
-    block: u64
-}
+/// `f.blocks` has 256 places for each task, which is one pass of one group's row of blocks, or of two. For each block, from bit 0 on where its pairs of
+/// tables start, from bit 16 on a quarter of where its coefficients go, from bit 30 on its place in `f.counts`, from bit 47 on the row of its values, and
+/// whether it is the first one in the group's row (58) and in its column (59). `END` follows the last one. Most of this is the same for all passes, but a
+/// list for all of them, and an addition for each block, took longer.
+priv const END: u64 = 0xffffffffffffffff
 
 /// Two times what a context depends on: the place of a coefficient, by how many follow, and how many are still not zero.
 priv const PLACES: [u8; 64] = [
@@ -59,316 +49,398 @@ priv const MANY: [u16; 64] = [
     360, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412,
 ]
 
-/// Entries of a block context in the pool: tables for each number of coefficients that are still to come, times 64, and then those for how many there are.
+/// Entries of a block context in `f.pairs`: tables for each number of coefficients that are still to come, times 64, and then those for how many there are.
 priv const KIND: u64 = 1024
 priv const COUNTS: u64 = 960
 
+/// Parts of `f.numbers`, which is one array because that takes one register: from 0 on what `fill_pairs` says, for each token what `fill_tokens` says, for each
+/// row what a coefficient has to be multiplied by, and from bit 0 on its place, see `fill_values`, which part of the block those before are in, what a number
+/// is worth, and for each block of `f.coefs` which part of it has coefficients.
+priv const TOKENS: u64 = 64
+priv const FACTORS: u64 = 1024
+priv const REACH: u64 = 2048
+priv const WORTH: u64 = 3072
+priv const COVER: u64 = 4096
+
 /// The tables of a coefficient's two contexts, side by side. What a context needs to know about how many coefficients are still to come has 14 cases.
-/// `maps` tells them from that number, less 1.
+/// `f.numbers` tells them from that number, less 1. `base` is the number of the pass's first table.
 @overflow(wrap)
-priv fn start_pairs(mut f: Decoder, passes: u64) fails { JxlError } {
-    let n: u64 = 0
+priv fn fill_pairs(mut f: Decoder, p: u64, base: u64) {
+    let (n, cases): (u64, [u64; 16]) = (0, [0; 16])
     for some in 1u64..64 {
         if some < 3 || MANY[some] != MANY[some - 1] || MANY[some - 1] != MANY[some - 2] {
-            f.cases[n & 15] = some.to_u8()
+            cases[n & 15] = some
             n += 1
         }
-        f.t.maps[some - 1] = (64 * (n - 1)).to_u32()
+        f.numbers[some - 1] = (64 * (n - 1)).to_u32()
     }
-    for p in 0u64..passes {
-        f.pairs[p] = f.t.used
-        if f.t.used + KIND * f.own > POOL { fail .Unsupported }
-        f.t.used += KIND * f.own
-        for kind in 0u64..f.own {
-            f.filled[16 * p + kind] = 0
-            for e in 0u64..64 { f.t.pool[f.pairs[p] + KIND * kind + COUNTS + e] = f.t.maps[CONTEXTS + 8192 * p + (if e < 8 { e } else { 4 + e / 2 }) * f.own + kind].to_u64() }
+    for kind in 0u64..f.own {
+        if (f.used_kinds >> kind.to_u32()) & 1 == 0 { continue }
+        let (to, from) = (KIND * (f.own * p + kind), 37 * f.own + 458 * kind)
+        for e in 0u64..64 { f.pairs[(to + COUNTS + e) & 0xffff] = table_of(f, (if e < 8 { e } else { 4 + e / 2 }) * f.own + kind, base) }
+        for i in 0u64..n {
+            let some = cases[i & 15]
+            let (zero, one) = (from + MANY[some & 63].to_u64(), from + MANY[(some - 1) & 63].to_u64() + 1)
+            f.pairs[(to + 64 * i) & 0xffff] = table_of(f, zero + (if some > 4 { 0 } else { 1 }), base)
+            for left in 1u64..64 {
+                let place = PLACES[left - 1].to_u64()
+                f.pairs[(to + 64 * i + left) & 0xffff] = table_of(f, zero + place, base) | (table_of(f, one + place, base) << 8)
+            }
         }
     }
 }
-/// Up to a case, which is 64 times its number. The first passes of a file in steps only get to the first few.
-@inline(never) @overflow(wrap)
-priv fn fill_pairs(mut f: Decoder, p: u64, kind: u64, up_to: u64) {
-    let (to, from) = (f.pairs[p & 3] + KIND * kind, CONTEXTS + 8192 * (p & 3) + 37 * f.own + 458 * kind)
-    for i in f.filled[(16 * p + kind) & 63].to_u64()..up_to / 64 + 1 {
-        let some = f.cases[i & 15].to_u64()
-        let (zero, one) = (from + MANY[some & 63].to_u64(), from + MANY[(some - 1) & 63].to_u64() + 1)
-        // The first coefficient has the number of all in the place of whether the one before was zero.
-        f.t.pool[to + 64 * i] = f.t.maps[zero + (if some > 4 { 0 } else { 1 })].to_u64()
-        for left in 1u64..64 {
-            let place = PLACES[left - 1].to_u64()
-            f.t.pool[to + 64 * i + left] = f.t.maps[zero + place].to_u64() | (f.t.maps[one + place].to_u64() << 32)
-        }
-    }
-    f.filled[(16 * p + kind) & 63] = (up_to / 64 + 1).to_u8()
-}
+/// Gets the whole decoder because a debug build would copy `f.t` for each call, 2 MB.
+@inline(always) @overflow(wrap)
+priv fn table_of(f: Decoder, context: u64, base: u64) -> u16 { ((f.t.cluster[context & 8191].to_u64() + base) & 255).to_u16() }
 
-/// The next entry of an ANS table of 128: a token from bit 13 on, and `FOLLOWS`. Nothing else in it is of use.
 @inline(always) @overflow(wrap)
-priv fn symbol(d: [u8], pool: [u64; 131200], mut l: Lane) -> u64 {
-    let r = l.state & 31
-    let e = pool[(l.table + ((l.state >> 5) & 127)) & 0x1ffff]
-    let second = r >= ((e >> 22) & 255)
-    let half = if second { e >> 30 } else { e }
-    let next = (half & 8191) * (l.state >> 12) + r + (if second { e >> 52 } else { 0 })
-    let (low, fresh) = (next < 65536, peek(d, l.at).to_u32() & 65535)
-    l.state = (if low { (next.to_u32() << 16) | fresh } else { next.to_u32() }).to_u64()
-    l.at += if low { 16 } else { 0 }
-    half
-}
-/// The number that a token and the bits after it stand for.
-@inline(always) @overflow(wrap)
-priv fn stretched(f: Decoder, d: [u8], mut l: Lane, t: u64) -> u64 {
-    let how = f.t.maps[TOKENS + (t & 127)].to_u64()
-    let more = peek(d, l.at) & ((1u64 << (how & 31)) - 1)
-    l.at += how & 31
-    (how >> 8) + more
-}
-/// Puts a coefficient that is a token by itself into its block.
-@inline(always) @overflow(wrap)
-priv fn put(mut f: Decoder, l: Lane, t: u64) {
-    let v = f.t.maps[(16 * l.row + t) & 0xffff].to_u64()
-    f.coefs[((l.block >> 32) + (v & 63)) & 0x3fff] = (v >> 16).to_i16()
-}
-/// Puts any coefficient below 512 into its block. There is no branch on what it is.
-@inline(always) @overflow(wrap)
-priv fn put_large(mut f: Decoder, l: Lane, u: u64) {
-    let place = f.t.maps[(16 * l.row + (if u != 0 { 1 } else { 0 })) & 0xffff].to_u64() & 63
-    let v = product(f.t.maps[(WORTH + ((l.row & 0xc0) << 4) + u) & 0xffff], f.t.maps[FACTORS + (l.row & 1023)])
-    f.coefs[((l.block >> 32) + place) & 0x3fff] = v
-}
-@inline(always) @overflow(wrap)
-priv fn product(worth: u32, factor: u32) -> i16 { ((worth.to_i32().to_i64() * factor.to_i64() + 0x800000) >> 24).to_i16() }
-
-/// Gets a lane ready for the next number.
-@inline(always) @overflow(wrap)
-priv fn go_on(f: Decoder, mut l: Lane, zero: bool) {
-    l.table = if zero { l.pair } else { l.pair >> 32 }
-    l.row -= if zero { ZERO } else { OTHER }
-    l.pair = f.t.pool[(l.block + l.row + f.t.maps[l.row >> 56].to_u64()) & 0x1ffff]
-}
-@inline(always)
-priv fn ended(row: u64) -> bool { row >> 63 != 0 }
-
-/// Any number, whatever the code.
-@inline(never) @overflow(wrap)
-priv fn any_number(f: Decoder, d: [u8], table: u64, log_alpha: u64, mut at: u64, mut state: u64) -> u64 {
-    let table = table & 0xffffffff
-    let (a, s) = (at, state)
-    let x = token(d, f.t.pool, log_alpha, table, mut a, mut s)
-    let v = if (x & MORE) != 0 { widened(d, f.t.pool[(table - 1) & 0x1ffff], x & 0xffff, mut a).to_u64() } else { x & 0xffff }
-    at = a
-    state = s
-    v
-}
-/// Any coefficient.
-@inline(never) @overflow(wrap)
-priv fn put_any(mut f: Decoder, l: Lane, u: u64) {
-    if u < 1024 { return put_large(mut f, l, u) }
-    f.coefs[((l.block >> 32) + (f.t.maps[(16 * l.row + 1) & 0xffff].to_u64() & 63)) & 0x3fff] = product(worth(u, f.less), f.t.maps[FACTORS + (l.row & 1023)])
-}
+priv fn product(worth: i32, factor: u32) -> i16 { ((worth.to_i64() * factor.to_i64() + 0x800000) >> 24).to_i16() }
 
 /// Numbers are most often rounded towards zero, so the encoder's format says how much to take away again: 0.145 / |v|. This is in 2^-14.
 @inline(always) @overflow(wrap)
-priv fn worth(u: u64, less: f32) -> u32 {
+priv fn worth(u: u64) -> i32 {
     let m = ((u + 1) >> 1).to_i32()
-    let w = 16384 * m - (less / m.to_f32()).to_i32()
-    (if u & 1 != 0 { 0 - w } else { w }).to_u32()
+    let w = 16384 * m - (0.145 * 16384.0 / m.to_f32()).to_i32()
+    if u & 1 != 0 { 0 - w } else { w }
 }
-/// By colour, because 1 and -1 differ.
-@overflow(wrap)
-priv fn fill_worth(mut f: Decoder, less: f32, one: [f32; 3]) {
-    f.less = less
-    for c in 0u64..3 {
-        let own = (one[c] * 16384.0).to_i32()
-        for u in 3u64..1024 { f.t.maps[WORTH + 1024 * c + u] = if c == 0 { worth(u, less) } else { f.t.maps[WORTH + u] } }
-        f.t.maps[WORTH + 1024 * c] = 0
-        f.t.maps[WORTH + 1024 * c + 1] = (0 - own).to_u32()
-        f.t.maps[WORTH + 1024 * c + 2] = own.to_u32()
-    }
+/// 1 and -1 differ from that, by colour. Damaged blocks can ask for a fourth.
+@inline(always) @overflow(wrap)
+priv fn worth_one(u: u64, c: u64) -> i32 {
+    let w = (BIAS[std.num.min(c, 2)] * 16384.0).to_i32()
+    if u & 1 != 0 { 0 - w } else { w }
 }
 /// For each token how many bits follow, and from bit 8 on what to add to them.
 @overflow(wrap)
-priv fn fill_tokens(mut f: Decoder, form: u64) {
-    let (split, msb) = (form & 31, (form >> 8) & 31)
+priv fn fill_tokens(mut f: Decoder) {
+    let (split, msb) = (f.form & 31, (f.form >> 8) & 31)
     for t in 0u64..128 {
         let more = t >= (1u64 << split)
-        let n = if more { (split - msb + ((t - (1u64 << split)) >> msb)) & 31 } else { 0 }
-        let from = if more { ((1u64 << msb) | (t & ((1u64 << msb) - 1))) << n } else { t }
-        f.t.maps[TOKENS + t] = (n | (from << 8) | (if from + (1u64 << n) > 1024 { HUGE } else { 0 })).to_u32()
+        let n = if more { split - msb + ((t - (1u64 << split)) >> msb) } else { 0 }
+        let from = if more { ((1u64 << msb) | (t & ((1u64 << msb) - 1))) << (n & 31) } else { t }
+        f.numbers[TOKENS + t] = ((n & 31) | (from << 8) | (if more && (n > 9 || from + (1u64 << n) > 1024) { HUGE } else { 0 })).to_u32()
     }
 }
 priv const HUGE: u64 = 0x80
 
-/// Goes on to the next block that has coefficients, or to the next task. `task` is `NEVER` if there is none. Fields are read one by one, because V8 takes
-/// as long to copy a structure as for all else here.
-@inline(never) @overflow(wrap)
-priv fn next_block(mut f: Decoder, d: [u8], m: [i16], before: Lane) -> Lane {
-    let l = Lane { at: before.at, state: before.state, table: 0, pair: 0, row: 0, block: 0, task: before.task }
-    f.cover[f.tasks[l.task & 7].block & 255] |= f.reach[before.row & 1023]
-    loop {
-        let k = l.task & 7
-        let (stream, pass, top, last, row) = (f.tasks[k].stream, f.tasks[k].pass & 3, f.tasks[k].top != 0, f.tasks[k].last, f.tasks[k].row)
-        let next = f.tasks[k].next
-        while next < last {
-            let e = f.list[next & 255].to_u64()
-            next += 1
-            let (x, c, first) = ((e >> 8) & 31, (e >> 16) & 3, top && (e >> 18) & 1 == 0)
-            let count = 128 * stream + 32 * c + x
-            let (west, up) = (f.counts[(count - 1) & 0x1ffff].to_u64(), f.counts[count & 0x1ffff].to_u64())
-            let expected = if x == 0 { if first { 32u64 } else { up } } else if first { west } else { (west + up + 1) >> 1 }
-            let kind = f.kinds[(64 * c + (m[row + (e >> 24) + (if (e >> 19) & 1 != 0 { f.h.across } else { 0 })] & 63).to_u64()) & 0xff].to_u64()
-            let pairs = f.pairs[pass] + KIND * kind
-            l.table = f.t.pool[(pairs + COUNTS + expected) & 0x1ffff]
-            let some: u64 = 0
-            if f.fast != 0 {
-                let x = symbol(d, f.t.pool, mut l)
-                some = stretched(f, d, mut l, (x >> 13) & 127)
-            } else {
-                let (at, state) = (l.at, l.state)
-                some = any_number(f, d, l.table, f.logs[pass], mut at, mut state)
-                l.at = at
-                l.state = state
-            }
-            if some > 63 {
-                f.failed = 1
-                l.task = NEVER
-                return l
-            }
-            f.counts[count & 0x1ffff] = some.to_u8()
-            if some == 0 { continue }
-            let (values, case, block) = (VALUES / 16 + 256 * pass + 64 * c, f.t.maps[some - 1].to_u64(), (e & 127) + 128 * f.tasks[k].side)
-            if case >= 64 * f.filled[(16 * pass + kind) & 63].to_u64() { fill_pairs(mut f, pass, kind, case) }
-            l.row = (values + 63) | (63u64 << 48) | ((some - 1) << 56)
-            l.block = ((pairs - values) & 0xffffffff) | ((block * f.unit) << 32)
-            l.table = f.t.pool[(pairs + case) & 0x1ffff]
-            l.pair = f.t.pool[(pairs + case + 63) & 0x1ffff]
-            f.tasks[k].next = next
-            f.tasks[k].block = block
-            return l
-        }
-        f.at[stream & 1023] = l.at
-        f.states[stream & 1023] = l.state.to_u32()
-        l.task = if f.taken < f.asked { f.taken } else { NEVER }
-        if l.task == NEVER { return l }
-        f.taken += 1
-        l.at = f.at[f.tasks[l.task & 7].stream & 1023]
-        l.state = f.states[f.tasks[l.task & 7].stream & 1023].to_u64()
-    }
+/// Four bytes that hold 16 bits from `at` on, near the end too, where these are the last four, shifted further.
+@inline(always) @overflow(wrap)
+priv fn peek32(d: [u8], at: u32) -> u32 {
+    let p = std.num.min((at >> 3).to_u64(), d.len() - 4)
+    std.bytes.load_u32_le(d, p) >> (at - (p.to_u32() << 3))
 }
-/// `next_block` for a new lane. Its row is one without coefficients.
-@overflow(wrap)
-priv fn lane(mut f: Decoder, d: [u8], m: [i16]) -> Lane {
-    let l = Lane { at: 0, state: 0, table: 0, pair: 0, row: 63, block: 0, task: NEVER }
-    if f.taken >= f.asked { return l }
-    l.task = f.taken
-    f.taken += 1
-    l.at = f.at[f.tasks[l.task & 7].stream & 1023]
-    l.state = f.states[f.tasks[l.task & 7].stream & 1023].to_u64()
-    next_block(mut f, d, m, l)
+/// The same where `byte`, that of `at`, is known to be far from the end. This is faster in WebAssembly.
+@inline(always) @overflow(wrap)
+priv fn peek_far(d: [u8], byte: u64, at: u32) -> u32 { std.bytes.load_u32_le(d, byte) >> (at & 7) }
+
+/// The next token, and from bit 8 on whether bits follow. `fresh` are the bits at `at`.
+@inline(always) @overflow(wrap)
+priv fn symbol(f: Decoder, fresh: u32, mut at: u32, mut state: u32, table: u32) -> u32 {
+    let e = f.quick[((table | ((state >> 5) & 127)) & 0x7fff).to_u64()]
+    let place = state & 31
+    let second = place >= ((e >> 22) & 63).to_u32()
+    let half = (if second { e >> 30 } else { e }).to_u32()
+    let next = (half & 8191) * (state >> 12) + place + (if second { (e >> 52).to_u32() } else { 0u32 })
+    let low = next < 65536
+    state = if low { (next << 16) | (fresh & 65535) } else { next }
+    at += if low { 16u32 } else { 0 }
+    (half >> 13) & 511
 }
 
-/// All tasks. Two streams take turns, because each number has to wait for the one before in the same stream, and the processor has time for another meanwhile.
-/// The inner loops call nothing, or registers would not suffice.
-@inline(never) @overflow(wrap)
-priv fn run(mut f: Decoder, d: [u8], m: [i16]) {
-    if d.len() < 8 { return }
-    f.taken = 0
-    let (a, b) = (lane(mut f, d, m), lane(mut f, d, m))
-    while a.task != NEVER && b.task != NEVER {
-        let (x, y): (u64, u64) = (0, 0)
-        loop {
-            x = symbol(d, f.t.pool, mut a)
-            y = symbol(d, f.t.pool, mut b)
-            let flags = x | y
-            x = (x >> 13) & 255
-            y = (y >> 13) & 255
-            if (flags & FOLLOWS) != 0 {
-                if ((f.t.maps[TOKENS + (x & 127)] | f.t.maps[TOKENS + (y & 127)]).to_u64() & HUGE) != 0 { break }
-                x = stretched(f, d, mut a, x)
-                y = stretched(f, d, mut b, y)
-                put_large(mut f, a, x)
-                put_large(mut f, b, y)
-            } else {
-                put(mut f, a, x)
-                put(mut f, b, y)
-            }
-            go_on(f, mut a, x == 0)
-            go_on(f, mut b, y == 0)
-            if ended(a.row | b.row) { break }
-        }
-        if !ended(a.row | b.row) {
-            let (p, q) = (a, b)
-            let (x, y) = (huge(mut f, d, mut p, x), huge(mut f, d, mut q, y))
-            a.at = p.at
-            b.at = q.at
-            go_on(f, mut a, x == 0)
-            go_on(f, mut b, y == 0)
-        }
-        if ended(a.row) {
-            let from = a
-            let to = next_block(mut f, d, m, from)
-            a = to
-        }
-        if ended(b.row) {
-            let from = b
-            let to = next_block(mut f, d, m, from)
-            b = to
-        }
+/// Gets a lane ready for the number before the block at `cur`.
+@inline(always) @overflow(wrap)
+priv fn expect(f: Decoder, mut table: u32, mut row: u64, cur: u64) {
+    let block = std.bytes.load_u64_le(f.blocks, 8 * (cur & 8191))
+    if block >> 63 != 0 {
+        row = START | STOP | (cur << 16)
+        return
     }
-    if a.task == NEVER { a = b }
-    while a.task != NEVER {
-        let x: u64 = 0
-        loop {
-            x = symbol(d, f.t.pool, mut a)
-            let flags = x
-            x = (x >> 13) & 255
-            if (flags & FOLLOWS) != 0 {
-                if (f.t.maps[TOKENS + (x & 127)].to_u64() & HUGE) != 0 { break }
-                x = stretched(f, d, mut a, x)
-                put_large(mut f, a, x)
-            } else {
-                put(mut f, a, x)
+    let count = (block >> 30) & 0x1ffff
+    let (west, up) = (f.counts[(count - 1) & 0x1ffff].to_u64(), f.counts[count].to_u64())
+    let (left, top) = ((block >> 58) & 1 != 0, (block >> 59) & 1 != 0)
+    let a = if left { up } else { west }
+    let b = if top { a } else { up }
+    let expected = if left && top { 32u64 } else { (a + b + 1) >> 1 }
+    table = (f.pairs[((block & 0xffff) + COUNTS + expected) & 0xffff] & 255).to_u32() << 7
+    row = START | (cur << 16)
+}
+/// Goes on from the number before a block, which is `some`.
+@inline(always) @overflow(wrap)
+priv fn open(mut f: Decoder, mut table: u32, mut row: u64, some: u32) {
+    let cur = (row >> 16) & 8191
+    if some > 63 {
+        row |= STOP
+        return
+    }
+    let block = std.bytes.load_u64_le(f.blocks, 8 * cur)
+    f.counts[(block >> 30) & 0x1ffff] = some.to_u8()
+    if some == 0 { return expect(f, mut table, mut row, cur + 1) }
+    let (pairs, to, values, last) = (block & 0xffff, (block >> 14) & 0xfffc, (block >> 47) & 1023, some.to_u64() - 1)
+    row = (values + 63) | (((cur + 1) & 8191) << 16) | (to << 29) | (63u64 << 48) | (last << 56)
+    table = ((f.pairs[(pairs + f.numbers[last & 63].to_u64()) & 0xffff] & 255).to_u32() << 7) | (((pairs - values) & 0xffff).to_u32() << 16)
+}
+/// Goes on from a coefficient.
+@inline(always) @overflow(wrap)
+priv fn go_on(mut f: Decoder, mut table: u32, mut row: u64, pair: u32, zero: bool) {
+    table = (table & 0xffff0000) | ((if zero { pair & 255 } else { pair >> 8 }) << 7)
+    row -= if zero { ZERO } else { OTHER }
+    if row >> 63 != 0 {
+        f.numbers[COVER + ((row >> 35) & 1023)] |= f.numbers[REACH + (row & 1023)]
+        expect(f, mut table, mut row, (row >> 16) & 8191)
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn pair_of(f: Decoder, table: u32, row: u64) -> u32 { f.pairs[(((table >> 16) + row.to_u32() + f.numbers[(row >> 56) & 63]) & 0xffff).to_u64()].to_u32() }
+
+/// Everything that depends on a token. A lane stops at the end of its task, at numbers from 1,024 on, and at damage.
+@inline(always) @overflow(wrap)
+priv fn apply(mut f: Decoder, d: [u8], mut at: u32, mut table: u32, mut row: u64, x: u32) {
+    if row >> 63 == 0 {
+        let pair = pair_of(f, table, row)
+        if (x & 256) == 0 {
+            let v = f.values[((((row.to_u32() & 1023) << 4) | x) & 16383).to_u64()]
+            f.coefs[(((row >> 29).to_u32() + (v & 63)) & 0xffff).to_u64()] += (v >> 16).to_i16()
+        } else {
+            let how = f.numbers[TOKENS + (x & 127).to_u64()]
+            if (how & HUGE.to_u32()) != 0 {
+                table |= x & 127
+                row |= STOP
+                return
             }
-            go_on(f, mut a, x == 0)
-            if ended(a.row) { break }
+            let u = (how >> 8) + (peek32(d, at) & ((1u32 << (how & 31)) - 1))
+            at += how & 31
+            let factor = f.numbers[FACTORS + (row & 1023)]
+            f.coefs[(((row >> 29) & 0xffff) + (factor & 63).to_u64()) & 0xffff] += product(f.numbers[WORTH + (u & 1023).to_u64()].to_i32(), factor >> 6)
         }
-        if !ended(a.row) {
-            let p = a
-            let x = huge(mut f, d, mut p, x)
-            a.at = p.at
-            go_on(f, mut a, x == 0)
+        go_on(mut f, mut table, mut row, pair, x == 0)
+    } else {
+        let some = x
+        if (x & 256) != 0 {
+            let how = f.numbers[TOKENS + (x & 127).to_u64()]
+            if (how & HUGE.to_u32()) != 0 {
+                row |= STOP
+                return
+            }
+            some = (how >> 8) + (peek32(d, at) & ((1u32 << (how & 31)) - 1))
+            at += how & 31
         }
-        if ended(a.row) {
-            let from = a
-            let to = next_block(mut f, d, m, from)
-            a = to
+        open(mut f, mut table, mut row, some)
+    }
+}
+
+/// Any coefficient.
+@inline(always) @overflow(wrap)
+priv fn put_any(mut f: Decoder, mut table: u32, mut row: u64, u: u64) {
+    if (row >> 48) & 255 == 0 {
+        // The block has no place left. The loops leave this to the state in which a stream ends, but prefix codes have none.
+        f.failed = 1
+        f.taken = f.asked
+        row = START | STOP
+        return
+    }
+    let k = row & 1023
+    if u != 0 {
+        let w = if u < 3 { worth_one(u, (k >> 6) & 3) } else { worth(u) }
+        f.coefs[((row >> 29) + (f.numbers[FACTORS + k] & 63).to_u64()) & 0xffff] += product(w, f.whole[k])
+    }
+    go_on(mut f, mut table, mut row, pair_of(f, table, row), u == 0)
+}
+
+/// A lane for the next task.
+@overflow(wrap)
+priv fn lane(mut f: Decoder) -> Lane {
+    if f.taken == f.asked { return Lane { at: 0, state: 0, table: 0, row: DEAD } }
+    let k = f.taken & 31
+    f.taken += 1
+    let (table, row): (u32, u64) = (0, 0)
+    expect(f, mut table, mut row, k << 8)
+    let s = f.streams[k] & 1023
+    Lane { at: f.at[s], state: f.states[s], table, row }
+}
+/// Helps a lane that stopped.
+@inline(never) @overflow(wrap)
+priv fn attend(mut f: Decoder, d: [u8], mut l: Lane) {
+    let k = (l.row >> 24) & 31
+    if l.row >> 63 == 0 {
+        l.row &= ~STOP
+        let at = l.at.to_u64()
+        let u = widened(d, f.form, (l.table & 127).to_u64(), mut at).to_u64()
+        l.at = at.to_u32()
+        let (table, row) = (l.table, l.row)
+        put_any(mut f, mut table, mut row, u)
+        l.table = table
+        l.row = row
+        if (row & STOP) == 0 { return }
+    } else if std.bytes.load_u64_le(f.blocks, 8 * ((l.row >> 16) & 8191)) != END {
+        f.failed = 1
+        f.taken = f.asked
+    }
+    let s = f.streams[k] & 1023
+    f.at[s] = l.at
+    f.states[s] = l.state
+    let next = lane(mut f)
+    l = next
+}
+
+/// The same for a lane in registers, inside the loop. Safari's compiler then leaves lanes in the stack, and what each step needs in registers. The other way
+/// round, which it chose with this outside, took 2% longer.
+@inline(always)
+priv fn help(mut f: Decoder, d: [u8], mut at: u32, mut state: u32, mut table: u32, mut row: u64) {
+    if (row & STOP) == 0 { return }
+    let l = Lane { at, state, table, row }
+    attend(mut f, d, mut l)
+    at = l.at
+    state = l.state
+    table = l.table
+    row = l.row
+}
+
+/// Four streams, until one of them has no task left or comes close to the end.
+@inline(never) @overflow(wrap)
+priv fn run4(mut f: Decoder, d: [u8], mut l: [Lane; 4]) {
+    if d.len() < 8 { return }
+    let far = d.len() - 4
+    let (a_at, a_state, a_table, a_row) = (l[0].at, l[0].state, l[0].table, l[0].row)
+    let (b_at, b_state, b_table, b_row) = (l[1].at, l[1].state, l[1].table, l[1].row)
+    let (c_at, c_state, c_table, c_row) = (l[2].at, l[2].state, l[2].table, l[2].row)
+    let (e_at, e_state, e_table, e_row) = (l[3].at, l[3].state, l[3].table, l[3].row)
+    loop {
+        let (x, y, z, w): (u32, u32, u32, u32) = (0, 0, 0, 0)
+        if NATIVE {
+            // Four more registers for the bytes' places would be too many for ARM.
+            x = symbol(f, peek32(d, a_at), mut a_at, mut a_state, a_table)
+            y = symbol(f, peek32(d, b_at), mut b_at, mut b_state, b_table)
+            z = symbol(f, peek32(d, c_at), mut c_at, mut c_state, c_table)
+            w = symbol(f, peek32(d, e_at), mut e_at, mut e_state, e_table)
+        } else {
+            let (p, q, r, s) = ((a_at >> 3).to_u64(), (b_at >> 3).to_u64(), (c_at >> 3).to_u64(), (e_at >> 3).to_u64())
+            if p >= far || q >= far || r >= far || s >= far { break }
+            x = symbol(f, peek_far(d, p, a_at), mut a_at, mut a_state, a_table)
+            y = symbol(f, peek_far(d, q, b_at), mut b_at, mut b_state, b_table)
+            z = symbol(f, peek_far(d, r, c_at), mut c_at, mut c_state, c_table)
+            w = symbol(f, peek_far(d, s, e_at), mut e_at, mut e_state, e_table)
+        }
+        apply(mut f, d, mut a_at, mut a_table, mut a_row, x)
+        apply(mut f, d, mut b_at, mut b_table, mut b_row, y)
+        apply(mut f, d, mut c_at, mut c_table, mut c_row, z)
+        apply(mut f, d, mut e_at, mut e_table, mut e_row, w)
+        if ((a_row | b_row | c_row | e_row) & STOP) == 0 { continue }
+        help(mut f, d, mut a_at, mut a_state, mut a_table, mut a_row)
+        help(mut f, d, mut b_at, mut b_state, mut b_table, mut b_row)
+        help(mut f, d, mut c_at, mut c_state, mut c_table, mut c_row)
+        help(mut f, d, mut e_at, mut e_state, mut e_table, mut e_row)
+        if a_row == DEAD || b_row == DEAD || c_row == DEAD || e_row == DEAD { break }
+    }
+    l[0] = Lane { at: a_at, state: a_state, table: a_table, row: a_row }
+    l[1] = Lane { at: b_at, state: b_state, table: b_table, row: b_row }
+    l[2] = Lane { at: c_at, state: c_state, table: c_table, row: c_row }
+    l[3] = Lane { at: e_at, state: e_state, table: e_table, row: e_row }
+}
+@inline(never) @overflow(wrap)
+priv fn run3(mut f: Decoder, d: [u8], mut l: [Lane; 4]) {
+    if d.len() < 8 { return }
+    let far = d.len() - 4
+    let (a_at, a_state, a_table, a_row) = (l[0].at, l[0].state, l[0].table, l[0].row)
+    let (b_at, b_state, b_table, b_row) = (l[1].at, l[1].state, l[1].table, l[1].row)
+    let (c_at, c_state, c_table, c_row) = (l[2].at, l[2].state, l[2].table, l[2].row)
+    loop {
+        let (p, q, r) = ((a_at >> 3).to_u64(), (b_at >> 3).to_u64(), (c_at >> 3).to_u64())
+        if p >= far || q >= far || r >= far { break }
+        let x = symbol(f, peek_far(d, p, a_at), mut a_at, mut a_state, a_table)
+        let y = symbol(f, peek_far(d, q, b_at), mut b_at, mut b_state, b_table)
+        let z = symbol(f, peek_far(d, r, c_at), mut c_at, mut c_state, c_table)
+        apply(mut f, d, mut a_at, mut a_table, mut a_row, x)
+        apply(mut f, d, mut b_at, mut b_table, mut b_row, y)
+        apply(mut f, d, mut c_at, mut c_table, mut c_row, z)
+        if ((a_row | b_row | c_row) & STOP) != 0 { break }
+    }
+    l[0] = Lane { at: a_at, state: a_state, table: a_table, row: a_row }
+    l[1] = Lane { at: b_at, state: b_state, table: b_table, row: b_row }
+    l[2] = Lane { at: c_at, state: c_state, table: c_table, row: c_row }
+}
+@inline(never) @overflow(wrap)
+priv fn run2(mut f: Decoder, d: [u8], mut l: [Lane; 4]) {
+    if d.len() < 8 { return }
+    let far = d.len() - 4
+    let (a_at, a_state, a_table, a_row) = (l[0].at, l[0].state, l[0].table, l[0].row)
+    let (b_at, b_state, b_table, b_row) = (l[1].at, l[1].state, l[1].table, l[1].row)
+    loop {
+        let (p, q) = ((a_at >> 3).to_u64(), (b_at >> 3).to_u64())
+        if p >= far || q >= far { break }
+        let x = symbol(f, peek_far(d, p, a_at), mut a_at, mut a_state, a_table)
+        let y = symbol(f, peek_far(d, q, b_at), mut b_at, mut b_state, b_table)
+        apply(mut f, d, mut a_at, mut a_table, mut a_row, x)
+        apply(mut f, d, mut b_at, mut b_table, mut b_row, y)
+        if ((a_row | b_row) & STOP) != 0 { break }
+    }
+    l[0] = Lane { at: a_at, state: a_state, table: a_table, row: a_row }
+    l[1] = Lane { at: b_at, state: b_state, table: b_table, row: b_row }
+}
+/// One stream, wherever it is, until it stops, or for one number only.
+@inline(never) @overflow(wrap)
+priv fn run1(mut f: Decoder, d: [u8], mut l: Lane, once: bool) {
+    if d.len() < 8 { return }
+    let (at, state, table, row) = (l.at, l.state, l.table, l.row)
+    loop {
+        let x = symbol(f, peek32(d, at), mut at, mut state, table)
+        apply(mut f, d, mut at, mut table, mut row, x)
+        if once || (row & STOP) != 0 { break }
+    }
+    l = Lane { at, state, table, row }
+}
+/// All tasks.
+@inline(never) @overflow(wrap)
+priv fn run(mut f: Decoder, d: [u8]) {
+    let n = std.num.min(f.asked, 4)
+    let l: [Lane; 4] = [Lane { at: 0, state: 0, table: 0, row: DEAD }; 4]
+    for i in 0u64..n {
+        let one = lane(mut f)
+        l[i & 3] = one
+    }
+    while n > 0 {
+        if n == 4 { run4(mut f, d, mut l) } else if n == 3 { run3(mut f, d, mut l) } else if n == 2 { run2(mut f, d, mut l) }
+        // If no lane stopped, the end of the data is near.
+        let near = true
+        for i in 0u64..n { if (l[i & 3].row & STOP) != 0 { near = false } }
+        let i: u64 = 0
+        while i < n {
+            let k = i & 3
+            if near { run1(mut f, d, mut l[k], n > 1) }
+            if (l[k].row & STOP) != 0 && l[k].row != DEAD { attend(mut f, d, mut l[k]) }
+            if l[k].row == DEAD {
+                n -= 1
+                let last = l[n & 3]
+                l[k] = last
+            } else {
+                i += 1
+            }
         }
     }
 }
-/// A coefficient of 512 or more, or what came at the same time, from the token on.
-@inline(never) @overflow(wrap)
-priv fn huge(mut f: Decoder, d: [u8], mut l: Lane, t: u64) -> u64 {
-    let u = widened(d, f.form, t, mut l.at).to_u64()
-    put_any(mut f, l, u)
-    u
+
+/// Any number, whatever the code.
+@inline(always) @overflow(wrap)
+priv fn any_number(d: [u8], pool: [u64; 131200], table: u64, log_alpha: u64, mut at: u64, mut state: u64) -> u64 {
+    let (a, s) = (at, state)
+    let x = token(d, pool, log_alpha, table, mut a, mut s)
+    let v = if (x & MORE) != 0 { widened(d, pool[(table - 1) & 0x1ffff], x & 0xffff, mut a).to_u64() } else { x & 0xffff }
+    at = a
+    state = s
+    v
 }
-/// For whatever the encoder's faster and slower settings may write.
+/// All tasks if the codes are not those of libjxl's usual settings.
 @inline(never) @overflow(wrap)
-priv fn run_any(mut f: Decoder, d: [u8], m: [i16]) {
+priv fn run_any(mut f: Decoder, d: [u8]) {
     if d.len() < 8 { return }
     f.taken = 0
-    let a = lane(mut f, d, m)
-    while a.task != NEVER {
-        let (at, state) = (a.at, a.state)
-        let u = any_number(f, d, a.table, f.logs[f.tasks[a.task & 7].pass & 3], mut at, mut state)
-        a.at = at
-        a.state = state
-        put_any(mut f, a, u)
-        go_on(f, mut a, u == 0)
-        if ended(a.row) {
-            let from = a
-            let to = next_block(mut f, d, m, from)
-            a = to
+    let l = lane(mut f)
+    while l.row != DEAD {
+        let pass = f.streams[(l.row >> 24) & 31] & 3
+        let (at, state, table, row) = (l.at.to_u64(), l.state.to_u64(), l.table, l.row)
+        while (row & STOP) == 0 {
+            let u = any_number(d, f.t.pool, f.tables[(256 * pass + ((table >> 7) & 255).to_u64()) & 1023].to_u64(), f.logs[pass], mut at, mut state)
+            if row >> 63 == 0 { put_any(mut f, mut table, mut row, u) } else { open(mut f, mut table, mut row, std.num.min(u, 64).to_u32()) }
         }
+        l = Lane { at: at.to_u32(), state: state.to_u32(), table, row }
+        attend(mut f, d, mut l)
     }
 }

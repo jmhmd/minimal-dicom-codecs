@@ -8,12 +8,12 @@ SIMD, one thread, no imports. Both give a smaller picture from just the beginnin
 | For | images without loss: radiology, fluorescence, slides that came as JPEG 2000; lossy ones too | JPEG files, packed without loss: ultrasound, most slides |
 | Reads | up to 4 components and 16 bits | JPEG XL files made from JPEG files, and no others |
 | Smaller sizes | as many as the file has | 1:2, 1:4, 1:8 |
-| Module and host, with gzip | 30 KB | 30 KB |
-| In WebAssembly | 3.6 to 4.5 times as fast as OpenJPH without loss, 2.6 to 3.1 times with | 1.3 to 2.0 times as fast as libjxl |
+| Module and host, with gzip | 30 KB | 37 KB |
+| In WebAssembly | 3.6 to 4.5 times as fast as OpenJPH without loss, 2.6 to 3.1 times with | 2.3 to 2.8 times as fast as libjxl |
 | Benchmarks | [htj2k/BENCHMARKS.md](htj2k/BENCHMARKS.md) | [jxl/BENCHMARKS.md](jxl/BENCHMARKS.md) |
 
-**Why two:** for files of the same size JPEG XL takes 1.3 to 2.3 times as long to decode as HTJ2K, and images without loss would take much longer. But it packs
-JPEG files 8 to 28% smaller without changing them, while HTJ2K without loss would make them 3 to 5 times as large.
+**Why two:** for files of the same size JPEG XL takes up to 1.5 times as long to decode as HTJ2K, 2 to 10 times at smaller sizes, and images without loss would
+take much longer. But it packs JPEG files 8 to 28% smaller without changing them, while HTJ2K without loss would make them 3 to 5 times as large.
 [More on that](jxl/README.md#one-format-or-two).
 
 **Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/), from `docs/`.

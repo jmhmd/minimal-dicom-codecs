@@ -8,10 +8,11 @@ cd "$(dirname "$0")/.."
 P="${1:-htj2k}"; O="${2:-z}"; T="$PWD/.tools/emsdk/upstream/bin"; W=build/dist/$P.wasm; mkdir -p build/dist
 # What only some frames need stays in functions of its own, or the optimiser puts nearly all of the block decoder into one. V8 compiles a function
 # when it is first called and optimises it as a whole, so this makes the first frame 5 to 9% faster, and later ones no slower. Keeping apart what
-# every frame needs would gain up to 15% on the first, but cost 2% ever after.
+# every frame needs would gain up to 15% on the first, but cost 2% ever after. Not so in jxl: with its loops apart, the first frame takes 6 to 25% less, and
+# later ones 1%.
 case "$P" in
   htj2k) ALL=build/blood.wasm; EXPORTS="hb_frame hb_window hb_frame_info hb_breakpoints hb_decoder_size"; APART="refine magsgn_wide magsgn_row32 pack_ step53 step97 step_size";;
-  jxl) ALL=build/jxl.wasm; EXPORTS="jb_decoder_size jb_frame_info jb_frame"; APART="";;
+  jxl) ALL=build/jxl.wasm; EXPORTS="jb_decoder_size jb_frame_info jb_frame"; APART="run4 run3 run2 run1 small_colours weighted plain gradient any_tree";;
   *) echo "usage: build-wasm.sh [htj2k|jxl] [OPT]"; exit 2;;
 esac
 (cd "$P" && BLOOD_CC="$T/clang" BLOOD_WASM_LD="$OLDPWD/scripts/wasm-ld.sh" blood build "$P" --symbols --emit cdylib --opt "$O" --target wasm32-unknown-unknown -o "../$ALL")

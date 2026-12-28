@@ -17,6 +17,6 @@ proofs() {
     }'
 }
 HTJ2K="quad_code u_code pair read_full read_lanes read_four predict_row magsgn_narrow_loop magsgn_wide_loop zero_row squeeze unstuff_forward unstuff_backward mel_one line53 columns53 bottom53 fetch97 line97 line97_low lifts97 sweeps97 zeroes peak_of grey16 grey32 rgb16 rgb32 grow strip mesh8 mesh16"
-JXL="run run_any symbol stretched put put_large put_any any_number go_on ended token widened quick plain gradient weighted guess keep off_at trust block8 block4 pass8 pass8_half pass4 join transpose narrow"
+JXL="run4 run3 run2 run run_any symbol apply open go_on expect pair_of put_any any_number token widened attend quick plain gradient weighted guess keep off_at trust idct8 pass8 pass8_half pass4 take take_first take_cover transposed shuffle block4 small_colours row_of grey_blocks colour_row grey_row fill_task"
 [ "$1" = jxl ] || proofs htj2k "$HTJ2K" || exit 1
 [ "$1" = htj2k ] || proofs jxl "$JXL"

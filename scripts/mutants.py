@@ -217,7 +217,7 @@ MUTANTS = [  # file, or file.function, original text, planted bug
 JXL = [  # Only what small pictures can show. bench/jxl/check.cpp notices more, on larger ones.
     # Numbers: codes, their tables, repetitions.
     ("entropy", "        if to_front {\n", "        if false {\n"),
-    ("entropy", "before = if i > 0 { counts[i - 1].to_u64() } else { 0 }", "before = 0"),
+    ("entropy", "before = if i > 0 { t.counts[i - 1].to_u64() } else { 0 }", "before = 0"),
     ("entropy", "std.num.min(log, shift - less)", "log"),
     ("entropy", "    let l: u64 = 9\n", "    let l: u64 = 10\n"),
     ("entropy", "{ back - 119 }", "{ back - 120 }"),
@@ -227,56 +227,70 @@ JXL = [  # Only what small pictures can show. bench/jxl/check.cpp notices more, 
     # Planes: predictors, trees.
     ("modular", "if size_of(one) > size_of(m) { one }", "if size_of(one) >= size_of(m) { one }"),
     ("modular", "if size_of(m) > size_of(ow) { m }", "if size_of(m) >= size_of(ow) { m }"),
-    ("modular", "if ((on ^ ow) | (on ^ onw)) > 0 { all }", "if true { all }"),
-    ("modular", "let ne = if y == 0 || last { n }", "let ne = if y == 0 { n }"),
-    ("modular", "let near_ne = if last { near_n } else", "let near_ne = if false { near_n } else"),
-    ("modular", "if (ab | ce) & 0xffffff00ffffff00 == 0 {", "if true {"),
-    ("modular", "context(near, north + west - corner)", "context(near, north)"),
-    ("modular", "std.num.clamp((node.split + 513).to_u64(), lo, hi)", "std.num.clamp((node.split + 512).to_u64(), lo, hi)"),
-    ("modular", "8 => west - last", "8 => west"),
-    ("modular", "let all = signed(((e >> 43) & 255).to_u32())", "let all: i32 = 0"),
-    # Coefficients: contexts, large ones, two streams at a time.
-    ("blocks", "(west + up + 1) >> 1", "(west + up) >> 1"),
-    ("blocks", "if first { 32u64 } else { up }", "up"),
-    ("blocks", "(if some > 4 { 0 } else { 1 })", "1"),
-    ("blocks", "(if e < 8 { e } else { 4 + e / 2 })", "(if e < 8 { e } else { 3 + e / 2 })"),
-    ("blocks", "if case >= 64 * f.filled[(16 * pass + kind) & 63].to_u64() { fill_pairs", "if false { fill_pairs"),
-    ("blocks", "| f.t.maps[TOKENS + (y & 127)]).to_u64() & HUGE) != 0 { break }", ").to_u64() & HUGE) != 0 { break }"),
-    ("blocks", "if (f.t.maps[TOKENS + (x & 127)].to_u64() & HUGE) != 0 { break }", ""),
-    ("blocks", "if u < 1024 { return put_large(mut f, l, u) }", "return put_large(mut f, l, u)"),
-    ("blocks", "(less / m.to_f32()).to_i32()", "0"),
-    ("blocks", "let own = (one[c] * 16384.0).to_i32()", "let own = (one[1] * 16384.0).to_i32()"),
-    ("blocks", "    if a.task == NEVER { a = b }\n", ""),
+    ("modular.guess", "if ((on ^ ow) | (on ^ onw)) > 0 { all }", "if true { all }"),
+    ("modular.weighted", "if ((on ^ ow) | (on ^ onw)) > 0 { all }", "if true { all }"),
+    ("modular.weighted", "                    n = v\n", ""),
+    ("modular.weighted", "                    p.off[(before + 4 * x + 7) & 0x7fff] = v.to_u32().to_u64()\n", ""),
+    ("modular.weighted", "all: on, value: n }", "all: on, value: 0 }"),
+    ("modular.weighted", "if (ab | ce) & 0xfffffc00fffffc00 == 0 {", "if true {"),
+    ("modular.any_tree", "let ne = if x + 1 < l.w && y > 0 {", "let ne = if y > 0 {"),
+    ("modular.any_tree", "let near_ne = if x + 1 == l.w { near_n } else", "let near_ne = if false { near_n } else"),
+    ("modular.any_tree", "8 => west - last", "8 => west"),
+    ("modular.gradient", "context(p.near, north + west - corner)", "context(p.near, north)"),
+    ("modular.tabled", "std.num.clamp((node.split + 513).to_u64(), lo, hi)", "std.num.clamp((node.split + 512).to_u64(), lo, hi)"),
+    ("modular.read_plane", "signed(((e >> 43) & 255).to_u32())", "0"),
+    ("modular.plain", "if sure && (", "if ("),
+    ("modular", "@inline(always) @overflow(wrap)\npriv fn between", "@inline(always)\npriv fn between"),
+    # Coefficients: contexts, large ones, what they are worth, four streams at a time.
+    ("blocks.expect", "(a + b + 1) >> 1", "(a + b) >> 1"),
+    ("blocks.expect", "if left && top { 32u64 }", "if false { 32u64 }"),
+    ("blocks.fill_pairs", "zero + (if some > 4 { 0 } else { 1 })", "zero + 1"),
+    ("blocks.fill_pairs", "(if e < 8 { e } else { 4 + e / 2 })", "(if e < 8 { e } else { 3 + e / 2 })"),
+    ("blocks.fill_pairs", " || MANY[some - 1] != MANY[some - 2] {", " {"),
+    ("blocks.fill_tokens", "(if more && (n > 9 || from + (1u64 << n) > 1024) { HUGE } else { 0 })", "0"),
+    ("blocks.apply", "                table |= x & 127\n", ""),
+    ("blocks.apply", "let u = (how >> 8) + (peek32(d, at) & ((1u32 << (how & 31)) - 1))", "let u = how >> 8"),
+    ("blocks.worth", "16384 * m - (0.145 * 16384.0 / m.to_f32()).to_i32()", "16384 * m"),
+    ("blocks.worth_one", "BIAS[std.num.min(c, 2)]", "BIAS[1]"),
+    ("blocks.go_on", "[COVER + ((row >> 35) & 1023)] |= ", "[COVER + ((row >> 35) & 1023)] = "),
+    ("blocks.run", "                l[k] = last\n", ""),
+    ("blocks.put_any", "if (row >> 48) & 255 == 0 {", "if false {"),
     # Headers, sizes, and what is shown.
     ("header", "for r in downs[i]..3 {", "for r in downs[i] + 1..3 {"),
     ("header", "    if sorted {\n        for i", "    if false {\n        for i"),
     ("header", "if first != second || (first != 0 && first != brightness) { fail .Unsupported }", ""),
     ("header", "h.half_h = if brightness == 1 || brightness == 3 { 1 }", "h.half_h = if brightness == 1 { 1 }"),
-    ("frame", "{ 2 + h.areas + h.groups * h.needs[r].to_u64() }", "{ 1 + h.areas + h.groups * h.needs[r].to_u64() }"),
-    ("frame", "if h.count == 1 { 1 } else if r == 3", "if r == 3"),
-    ("frame", "let inside = smooth && y > 0 && y + 1 < h", "let inside = smooth && y > 0 && y + 2 < h"),
-    ("frame", "if f.h.ycc != 0 { 0.0 } else { 8192.0 }", "0.0"),
-    ("frame", "gap = std.simd.f32x8.max(gap, std.simd.f32x8.abs(off[c]))", "gap = std.simd.f32x8.max(gap, off[c])"),
-    ("frame", "{ SCALE4[row] * SCALE4[column] }", "{ 1.0 }"),
-    ("frame", "{ cover |= ANY | (if row >= 4 { TALL } else { 0 })", "{ cover |= ANY"),
-    ("frame", "if g + 1 == f.h.groups_across { 1 } else { 0 }", "1"),
-    ("frame", "{ std.num.min(near + 1, ch - 1) }", "{ near + 1 }"),
-    ("frame", "let above = far < kept", "let above = false"),
-    ("frame", "                    m[line - 1] = m[line]\n", ""),
-    ("frame", "                    m[line + cw] = m[line + cw - 1]\n", ""),
-    ("frame", "if v > f.limits[16 * c + i] { k += 1 }", "if v >= f.limits[16 * c + i] { k += 1 }"),
-    ("pixels", "* factor.to_i32() + 4096) >> 13", "* factor.to_i32()) >> 13"),
-    ("pixels", "join(mut v, t, a, a, c, high(c, t.t2), p, high(p, t.t1), r, r + high(r, t.t3))", "join(mut v, t, a, a, c, high(c, t.t2), p, high(p, t.t1), r, high(r, t.t3))"),
+    ("frame.end_of", "{ 2 + h.areas + h.groups * h.needs[r].to_u64() }", "{ 1 + h.areas + h.groups * h.needs[r].to_u64() }"),
+    ("frame.end_of", "if h.count == 1 { 1 } else if r == 3", "if r == 3"),
+    ("frame.read_area", "if v1 > f.limits[16 + (i & 15)] { k += 1 }", "if v1 >= f.limits[16 + (i & 15)] { k += 1 }"),
+    ("frame.finish_means", "let inside = smooth && y > 0 && y + 1 < h", "let inside = smooth && y > 0 && y + 2 < h"),
+    ("frame.finish_means", "if f.h.ycc != 0 { 0.0 } else { 8192.0 }", "0.0"),
+    ("frame.finish_means", "std.simd.f32x8.max(b, zero - b)", "b"),
+    ("frame.fill_values", "{ SCALE4[row] * SCALE4[column] }", "{ 1.0 }"),
+    ("frame.fill_values", "{ cover |= ANY | (if row >= 4 { TALL } else { 0 })", "{ cover |= ANY"),
+    # Enough for most pictures. Those after a damaged one of a certain size were wrong.
+    ("frame.prepare", "while i < 65536 {", "while i < 16384 {"),
+    ("frame.fill_side", "top && y == 0", "top"),
+    ("frame.draw_straight", "std.num.min(f.h.w / 8 - x, count)", "count"),
+    ("frame.decode_frame", "at % across == across - 1 { show_row", "at % across == 0 { show_row"),
+    ("frame.show", "{ std.num.min(near + 1, ch - 1) }", "{ near + 1 }"),
+    ("frame.show", "let above = far < kept", "let above = false"),
+    ("frame.show", "                    m[line - 1] = m[line]\n", ""),
+    ("frame.show", "                    m[line + cw] = m[line + cw - 1]\n", ""),
+    ("pixels.pass8_half", "r + high(r, t.t3, 0))", "high(r, t.t3, 0))"),
+    ("pixels.take", "    save(none, mut f.coefs, at)\n", ""),
+    ("pixels.small_colours", "v8(by_red << 3)", "v8(by_red << 2)"),
+    ("pixels.mix", "* factor.to_i32() + 4096) >> 13", "* factor.to_i32()) >> 13"),
 ]
 FIRST = {"wavelet": "wavelet matches", "lossy": "small frames", "frame": "small frames"} | dict.fromkeys(["decode", "bits", "tables", "refine"], "blocks from real")
 def plant(s, function, old, new):
     a = s.index(f"fn {function}(") if function else 0; b = s.index("\n}", a) if function else len(s)
     return s[:a] + s[a:b].replace(old, new) + s[b:] if s.count(old, a, b) == 1 else None
 def run_jxl(m):
-    name, old, new = m
+    where, old, new = m; name, _, function = where.partition(".")
     with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
         for f in ("src", "testdata"): shutil.copytree(f"jxl/{f}", f"{d}/{f}")
-        shutil.copy("jxl/package.blood", d); p = f"{d}/src/{name}.blood"; s = plant(open(p).read(), "", old, new)
+        shutil.copy("jxl/package.blood", d); p = f"{d}/src/{name}.blood"; s = plant(open(p).read(), function, old, new)
         if s is None: return "STALE", m
         open(p, "w").write(s)
         r = subprocess.run("ulimit -s 65520; blood test --release -x", shell=True, cwd=d, capture_output=True, text=True, timeout=120)

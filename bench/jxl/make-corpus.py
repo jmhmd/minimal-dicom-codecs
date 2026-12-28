@@ -72,7 +72,10 @@ def fixtures():
     yield "fix-small", cjpeg(drawn(7, 9), "-quality", "80", "-sample", "2x2"), BASIC
     yield "fix-noise", cjpeg(drawn(40, 40, 90), "-quality", "97", "-sample", "1x1"), ALL
     yield "fix-shades", cjpeg(shades(320, 288), "-quality", "40", "-sample", "1x1"), ALL
-    # The largest coefficients: while two streams take turns, in either, and when one is left.
+    # Two groups, one below the other.
+    yield "fix-high", cjpeg(drawn(24, 290), "-quality", "70", "-sample", "1x1"), ALL
+    yield "fix-high-grey", cjpeg(drawn(30, 280)[..., 1], "-quality", "80", "-grayscale"), BASIC
+    # The largest coefficients: while streams take turns, in either group, and when one is left.
     fine = drawn(272, 8)
     for x in (0, 240, 256): fine[:, x:x + 16] = (np.add.outer(np.arange(8), np.arange(16)) % 2 * 255)[..., None]
     yield "fix-fine", cjpeg(fine, "-quality", "100", "-sample", "1x1"), ALL
