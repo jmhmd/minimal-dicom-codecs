@@ -12,11 +12,15 @@ crate-type = ["cdylib"]
 prime = ["dep:primejpeg"]
 j2k = ["dep:j2k"]
 ndic = ["dep:ndic-codestream"]
+jxlrs = ["dep:jxl"]
+oxide = ["dep:jxl-oxide"]
 
 [dependencies]
 primejpeg = { path = "../../../.tools/refs/PrimeJPEG/crates/primejpeg", optional = true }
 j2k = { path = "../../../.tools/refs/j2k/crates/j2k", optional = true }
 ndic-codestream = { path = "../../../.tools/refs/nd-image-codecs/crates/ndic-codestream", optional = true }
+jxl = { version = "=0.8.0", optional = true }
+jxl-oxide = { version = "=0.12.6", default-features = false, optional = true }
 
 [profile.release]
 opt-level = 3

@@ -131,6 +131,52 @@ mod decoder {
     }
 }
 
+// The next two read JPEG XL, for bench/jxl/compare.mjs. Their npm packages only hand out PNG files, which takes longer to write than the decoding.
+#[cfg(feature = "jxlrs")]
+mod decoder {
+    use super::Frame;
+    use jxl::api::{Event, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat};
+    use std::cell::RefCell;
+
+    thread_local! { static KEPT: RefCell<JxlDecoder> = RefCell::new(JxlDecoder::new(JxlDecoderOptions::default())); }
+
+    /// With the memory of the picture before. There are no smaller sizes.
+    pub fn decode(mut data: &[u8], reduce: u32, frame: &mut Frame) -> Option<()> {
+        if reduce > 0 { return None; }
+        KEPT.with_borrow_mut(|d| {
+            d.reset();
+            let Event::BasicInfo = d.process(&mut data, None, None).ok()? else { return None };
+            let (w, h) = d.basic_info()?.size;
+            d.set_pixel_format(JxlPixelFormat::rgb8(0)).ok()?;
+            let size = frame.open(w as u32, h as u32, 3, 8, false)?;
+            let mut rows = [JxlOutputBuffer::new(&mut frame.out[..size], h, w * 3)];
+            loop {
+                match d.process(&mut data, Some(&mut rows), None).ok()? {
+                    Event::FrameComplete { .. } => return Some(()),
+                    Event::NeedMoreInput { .. } | Event::Complete => return None,
+                    _ => {}
+                }
+            }
+        })
+    }
+}
+
+#[cfg(feature = "oxide")]
+mod decoder {
+    use super::Frame;
+    use jxl_oxide::{JxlImage, JxlThreadPool};
+
+    /// There are no smaller sizes.
+    pub fn decode(data: &[u8], reduce: u32, frame: &mut Frame) -> Option<()> {
+        if reduce > 0 { return None; }
+        let image = JxlImage::builder().pool(JxlThreadPool::none()).read(data).ok()?;
+        let picture = image.render_frame(0).ok()?;
+        let mut samples = picture.stream_no_alpha();
+        let size = frame.open(samples.width(), samples.height(), samples.channels(), 8, false)?;
+        (samples.write_to_buffer(&mut frame.out[..size]) == size).then_some(())
+    }
+}
+
 /// Memory for the caller, never given back.
 #[unsafe(no_mangle)]
 pub extern "C" fn c_alloc(n: usize) -> *mut u8 { unsafe { alloc(Layout::from_size_align(n.max(1), 64).unwrap()) } }

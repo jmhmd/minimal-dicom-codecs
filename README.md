@@ -17,7 +17,8 @@ wanted. Images without loss would take much longer. But it packs JPEG files 8 to
 3 to 5 times as large.
 [More on that](jxl/README.md#one-format-or-two).
 
-**Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/), from `docs/`.
+**Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/). **Summary** of the JPEG XL decoder next to others:
+[jmhmd.github.io/htj2k-blood/jxl](https://jmhmd.github.io/htj2k-blood/jxl/). Both come from `docs/`.
 
 ## What is where
 
@@ -27,7 +28,7 @@ wanted. Images without loss would take much longer. But it packs JPEG files 8 to
 - `scripts/`: builds and checks. `scripts/build.sh` and `scripts/test.sh` do both decoders, or one with `htj2k` or `jxl` behind them. What they need first is
   under "Running it" in each README: [HTJ2K](htj2k/README.md#running-it), [JPEG XL](jxl/README.md#running-it).
 - `bench/`: comparisons with other decoders. Those for JPEG XL are in `bench/jxl/`.
-- `docs/`: the demo page.
+- `docs/`: the two pages.
 
 ## Research notes
 

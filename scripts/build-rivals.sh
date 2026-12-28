@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the whole-frame decoders that bench/compare.mjs measures this one against, natively and as WebAssembly, into build/rivals/.
+# Builds the whole-frame decoders that bench/compare.mjs measures this one against, natively and as WebAssembly, into build/rivals/. Also jxl-rs and jxl-oxide,
+# for bench/jxl/compare.mjs.
 # Needs scripts/build-refs.sh and scripts/build.sh first. Fetches what is missing in .tools/refs, at the commits and versions below.
 # Where a project publishes a WebAssembly build, or has a script for one, that is used as it is. The rest gets the wrappers in bench/ref/.
 set -e
@@ -43,5 +44,7 @@ clang++ -O3 -std=c++17 -shared -Wl,-dead_strip $HI bench/ref/ohtj2k_frame.cpp bu
 bg openhtj2k_web; bg rust_native ndic; bg rust_wasm ndic; bg rust_native prime
 join
 bg rust_wasm prime; bg rust_native j2k; bg rust_wasm j2k
+join
+for f in jxlrs oxide; do bg rust_native $f; bg rust_wasm $f; done
 join
 ls -l "$B/native" "$B/wasm" "$B/ohtj2k-web/html" | awk 'NF > 5 { print $5, $9 }'

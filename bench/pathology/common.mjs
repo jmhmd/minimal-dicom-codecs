@@ -11,7 +11,7 @@ const DECODER = {
   "/htj2k.mjs": join(ROOT, "web/htj2k.mjs"), "/htj2k.wasm": join(ROOT, "build/dist/htj2k.wasm"), "/jxl.mjs": join(ROOT, "web/jxl.mjs"), "/jxl.wasm": join(ROOT, "build/dist/jxl.wasm"),
   "/page.js": join(ROOT, "bench/jxl/page.js"), "/measure.mjs": join(ROOT, "bench/jxl/measure.mjs"),
 };
-const FOLDERS = { npm: join(WORK, "npm/node_modules"), openhtj2k: join(ROOT, "build/rivals/ohtj2k-web/html"), jxl: join(ROOT, "build/jxl") };
+const FOLDERS = { npm: join(WORK, "npm/node_modules"), openhtj2k: join(ROOT, "build/rivals/ohtj2k-web/html"), rivals: join(ROOT, "build/rivals/wasm"), jxl: join(ROOT, "build/jxl") };
 const type = (url) => (url === "/" ? "text/html" : /\.m?js$/.test(url) ? "text/javascript" : url.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
 
 function read(url, page) {
@@ -35,7 +35,7 @@ export async function run(page, query = "", link = new Link(1, 1000), limited = 
   });
   const browser = await chrome({ args: ["--ignore-certificate-errors"], failed: fail, said: (...a) => (a[0] === "done" ? over() : console.log(...a)) });
   await browser.open(`https://127.0.0.1:${server.port}/?${query}`);
-  await Promise.race([done, new Promise((ok) => setTimeout(ok, 110000)).then(() => fail("not finished after 110 s"))]);
+  await Promise.race([done, new Promise((ok) => setTimeout(ok, 240000)).then(() => fail("not finished after 4 minutes"))]);
   await browser.close(); process.exit(failed ? 1 : 0);
 }
 export { Link };

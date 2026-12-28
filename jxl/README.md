@@ -12,28 +12,34 @@ Commands and paths such as `scripts/` and `bench/` start from the root of the re
 ## Results
 
 One tissue tile of 512 x 512 on an Apple M2, one thread, in milliseconds, in WebAssembly but for the last column. [BENCHMARKS.md](BENCHMARKS.md) has more
-pictures, Chrome, Safari's engine, sizes and memory. No phone and no other processor was measured.
+pictures, Chrome, Safari's engine, sizes and memory, and [a page](https://jmhmd.github.io/htj2k-blood/jxl/) from `docs/jxl/` sums it up. No phone and no other
+processor was measured.
 
 | | full size | 1:2 | 1:4 | 1:8 | full size, native |
 |---|--:|--:|--:|--:|--:|
-| **JPEG XL with steps, this decoder** | 2.0 | 1.5 | 0.89 | 0.28 | 1.5 |
-| JPEG XL with steps, libjxl | 4.7 | – | – | – | 3.6 |
-| **JPEG XL, plain, this decoder** | 1.6 | 1.6 | 1.4 | 0.28 | 1.3 |
-| JPEG XL, plain, libjxl | 4.2 | – | – | – | 3.3 |
-| HTJ2K of the same size, this repo's | 1.6 | 0.53 | 0.14 | 0.04 | 1.2 |
-| HTJ2K of the same size, OpenJPH | 4.3 | 1.3 | 0.37 | 0.11 | 3.1 |
-| JPEG, libjpeg-turbo | – | – | – | – | 0.98 |
+| **JPEG XL with steps, this decoder** | 1.9 | 1.5 | 0.85 | 0.27 | 1.5 |
+| JPEG XL with steps, libjxl | 4.5 | – | – | – | 3.5 |
+| JPEG XL with steps, jxl-rs | 5.1 | – | – | – | 3.7 |
+| JPEG XL with steps, jxl-oxide | 26 | – | – | – | 11 |
+| **JPEG XL, plain, this decoder** | 1.6 | 1.6 | 1.4 | 0.27 | 1.2 |
+| JPEG XL, plain, libjxl | 4.0 | – | – | – | 3.2 |
+| HTJ2K of the same size, this repo's | 1.5 | 0.50 | 0.13 | 0.04 | 1.2 |
+| HTJ2K of the same size, OpenJPH | 4.1 | 1.3 | 0.35 | 0.11 | 3.1 |
+| JPEG, libjpeg-turbo | – | – | – | – | 0.96 |
 
 *With steps* means coded with `--progressive_ac`, so that 1:2 and 1:4 need only a part of the file. libjxl has no smaller sizes for these files.
 
 ### How fast it gets
 
-- **Against libjxl:** 2.3 to 2.8 times as fast in WebAssembly and 2.4 to 2.9 times natively. The lead is largest for ultrasound and for plain files. The
+- **Against libjxl:** 2.3 to 2.8 times as fast in WebAssembly and 2.4 to 3.0 times natively. The lead is largest for ultrasound and for plain files. The
   download is 37 KB instead of 391 KB.
-- **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.2 to 2.5 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.2
-  to 1.3 times as fast, but it seems to use several threads there.
-- **Against this repo's HTJ2K decoder, with files of the same size:** at full size plain files take about as long, 0.95 to 1.26 times, and those with steps 1.2
-  to 1.5 times. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
+- **Against jxl-rs**, on which the decoders of [Chrome](https://developer.chrome.com/blog/jpeg-xl-in-chrome) and
+  [Firefox](https://groups.google.com/a/mozilla.org/g/dev-platform/c/3YMV4MS34KA) are built, on one thread: 2.4 to 2.9 times as fast in WebAssembly and 2.2 to
+  2.6 times natively. jxl-oxide takes at least 5 times as long as this decoder, and jSquash's libjxl, which has no SIMD, 10 to 19 times.
+- **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.2 to 2.5 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.1
+  to 1.4 times as fast, but it seems to use several threads there.
+- **Against this repo's HTJ2K decoder, with files of the same size:** at full size plain files take 1.0 to 1.2 times as long, and those with steps 1.2 to 1.5
+  times. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
 - **The same at 1:2, 1:4 and 1:8:** files with steps take 2 to 10 times as long as HTJ2K, plain ones up to 13 times. HTJ2K stores a small picture and what each
   doubling adds to it, so a smaller one is less work. JPEG XL keeps the JPEG's blocks of 8 x 8 samples. Only 1:8 is stored apart from them, so 1:2 and 1:4 take
   all of a plain file.
@@ -43,7 +49,7 @@ pictures, Chrome, Safari's engine, sizes and memory. No phone and no other proce
   about three quarters of the time for a tile, and what SIMD speeds up, the inverse DCT and colours, a sixth. What helps is to read up to four streams in turns
   on one core. That takes a quarter less time for a tile of 512 x 512 than one after the other, but a plain file of up to 256 x 256 has only one stream.
 - **It is fast enough to use:** 600 frames of 640 x 480 ultrasound per second in WebAssembly, or 500 tiles of 512 x 512. Safari's engine is as fast as
-  Chrome's, but for 1:8, where it takes 6 to 9% longer.
+  Chrome's, but for 1:8, where it takes 5 to 8% longer.
 
 The targets set before the start:
 
@@ -51,7 +57,7 @@ The targets set before the start:
 |---|---|---|
 | A 512 px tile against libjxl | at least 2 times as fast | met: 2.3 and 2.4 with steps, 2.6 and 2.6 plain |
 | The same against HTJ2K at the same size | as fast | **missed** with steps: takes 1.3 and 1.3 times as long. Nearly met plain: 1.03 and 1.04 |
-| 1:8 against full size | at least 5 times as fast | met: 7.1 and 6.7 |
+| 1:8 against full size | at least 5 times as fast | met: 7.0 and 6.7 |
 | Size of the module | well below libjxl's | met: 80 KB instead of 1,093 KB |
 
 ### One format or two
@@ -69,8 +75,8 @@ latter would still take 1.4 to 3 times as long (calculated).
 | `cjxl --lossless_jpeg=1` and | Size | Decoding |
 |---|---|---|
 | nothing else | smallest | fastest at full size, but 1:2 and 1:4 need the whole file and take nearly as long |
-| `--progressive_ac` | 1 to 7% larger | takes 14 to 30% longer at full size. 1:4 needs 21 to 44% of the JPEG's bytes, 1:2 37 to 62% |
-| `--progressive_ac --faster_decoding=1` | up to 3% larger again | takes 6 to 11% less time than that, and 33 to 43% less at 1:8 |
+| `--progressive_ac` | 1 to 7% larger | takes 14 to 28% longer at full size. 1:4 needs 21 to 44% of the JPEG's bytes, 1:2 37 to 62% |
+| `--progressive_ac --faster_decoding=1` | up to 3% larger again | takes 6 to 10% less time than that, and 32 to 43% less at 1:8 |
 
 1:8 needs the first 6 to 20% of the JPEG's bytes. Plain files of up to 256 x 256 pixels are the exception: they are stored in one piece, so every size
 needs the whole file. Steps pay off if a viewer asks for parts of files. For small tiles that load as a whole, plain files do better.
@@ -181,7 +187,7 @@ build/pathology/py/bin/python -I bench/jxl/make-corpus.py    # the JPEG files an
 scripts/build.sh jxl                                         # the modules, the native library and what tests it
 scripts/test.sh jxl
 build/pathology/py/bin/python -I bench/jxl/make-htj2k.py     # the same pictures as HTJ2K, once
-node bench/jxl/compare.mjs                                   # writes jxl/BENCHMARKS.md, in about two minutes
+node bench/jxl/compare.mjs                                   # writes jxl/BENCHMARKS.md, and the page's data, in about five minutes
 node scripts/make-jxl-fixtures.mjs                           # writes jxl/testdata/frames.bin again
 ```
 

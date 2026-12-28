@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JPEG XL decoder in Blood</title>
+  <meta name="description" content="A small, fast WebAssembly decoder for JPEG files packed as JPEG XL: speed, memory and size next to libjxl, jxl-rs, HTJ2K and others.">
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    .lead { margin: 0 0 12px; max-width: 760px; color: var(--ink-2); }
+    .data th { white-space: normal; vertical-align: bottom; }
+    .data th span { display: block; font-weight: 400; }
+    .features .no { color: var(--ink-3); }
+    @media (max-width: 600px) {
+      .data th, .data td { padding: 7px 5px; }
+      .data td:first-child { white-space: normal; }
+      pre { white-space: pre-wrap; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-head">
+    <div class="wrap head-row">
+      <div>
+        <h1>JPEG XL decoder</h1>
+        <p class="tagline">
+          For JPEG files that were packed as JPEG XL without loss. Written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>:
+          WebAssembly SIMD, one thread, no imports, no unsafe code. An experiment to see how fast this can get.
+        </p>
+      </div>
+      <nav class="nav" aria-label="Sections">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#parts">Smaller sizes</a>
+        <a href="#trade-offs">Trade-offs</a>
+        <a href="../">HTJ2K decoder</a>
+        <a href="https://github.com/jmhmd/htj2k-blood/tree/main/jxl" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="benchmarks" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2 id="headline">Benchmarks</h2>
+            <p class="muted">One tissue tile of 512 × 512, average of 12, on an Apple M2. Lower is better.</p>
+          </div>
+        </div>
+
+        <div class="two-charts">
+          <div><h3>Time to decode in Chrome, ms</h3><div data-chart="time"></div></div>
+          <div><h3>File size, KB</h3><div data-chart="size"></div></div>
+          <div><h3>Memory in use, MB</h3><div data-chart="memory"></div></div>
+          <div><h3>Download of the decoder, KB with brotli</h3><div data-chart="download"></div></div>
+        </div>
+
+        <h3>Time for other pictures and formats, ms in Chrome</h3>
+        <div class="table-wrap" data-table="times"></div>
+
+        <p class="footnote">
+          The JPEG XL files are progressive, see below. All decoders except Chrome's own run in WebAssembly on one thread, and gave the same pictures within 1 of 255. Chrome's own
+          seems to use several threads for large pictures. Cornerstone and jSquash publish libjxl as npm packages, jSquash without SIMD. jxl-rs and jxl-oxide were compiled from
+          source, because their packages only return PNG files. jxl-oxide spends about 15 ms on every picture before it starts. HTJ2K of equal size has lost some quality.
+          <span id="native"></span> No phone was measured. All numbers:
+          <a href="https://github.com/jmhmd/htj2k-blood/blob/main/jxl/BENCHMARKS.md" target="_blank" rel="noopener">BENCHMARKS.md</a>.
+        </p>
+      </div>
+    </section>
+
+    <section id="parts" class="section border-top">
+      <div class="wrap">
+        <h2>Smaller sizes from the beginning of a file</h2>
+        <p class="lead">
+          As with HTJ2K, a viewer can load the first bytes and show a smaller picture, with exactly the pixels that the whole file would give. JPEG XL files have to be
+          progressive for this, made with <code>--progressive_ac</code>. <span id="cost"></span>
+        </p>
+        <div class="table-wrap" data-table="parts"></div>
+        <p class="footnote">
+          The same tiles of 512 × 512. Plain files of up to 256 × 256 pixels need all their bytes even for an eighth. libjxl has no smaller sizes for these files.
+        </p>
+      </div>
+    </section>
+
+    <section id="trade-offs" class="section border-top">
+      <div class="wrap notes-layout">
+        <div>
+          <h2>Trade-offs</h2>
+          <p>It is small and fast because it leaves things out. A file that it does not support gives the error <code>unsupported</code>, so an app can hand it to libjxl.</p>
+          <div class="table-wrap">
+            <table class="data features">
+              <thead><tr><th></th><th>This decoder</th><th>libjxl</th></tr></thead>
+              <tbody>
+                <tr><td>JPEG files packed without loss</td><td>yes</td><td>yes</td></tr>
+                <tr><td>Half, quarter and eighth size from part of a file</td><td>yes</td><td class="no">no</td></tr>
+                <tr><td>Files made from pixels, lossless or lossy</td><td class="no">no</td><td>yes</td></tr>
+                <tr><td>More than 8 bits, HDR, transparency, animation</td><td class="no">no</td><td>yes</td></tr>
+                <tr><td>Full-size preview while a file loads</td><td class="no">no</td><td>yes</td></tr>
+                <tr><td>Continue when more bytes arrive</td><td class="no">no, starts again</td><td>yes</td></tr>
+                <tr><td>Rotation and colour profile</td><td class="no">up to the app</td><td>yes</td></tr>
+                <tr><td>Pack files, or give the JPEG back</td><td class="no">no</td><td>yes</td></tr>
+                <tr><td>Several threads</td><td class="no">no</td><td>yes</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="notes-side">
+          <h3>Which format for what</h3>
+          <ul class="plain-list">
+            <li><strong>JPEG XL</strong> for images that arrive as JPEG, such as ultrasound and most pathology slides. <span id="saving"></span></li>
+            <li><strong><a href="../">HTJ2K</a></strong> for everything else: images without loss, or with more than 8 bits. <span id="smaller"></span></li>
+          </ul>
+
+          <h3>Use</h3>
+          <pre><code>cjxl --lossless_jpeg=1 --progressive_ac in.jpg out.jxl</code></pre>
+          <pre><code>import { createDecoder } from "./jxl.mjs";
+
+const dec = await createDecoder(fetch("jxl.wasm"));
+
+// How many bytes 1:1, 1:2, 1:4 and 1:8 need
+const needed = dec.breakpoints(firstBytes);
+
+// 1:4, from the first needed[2] bytes
+const { width, height, pixels } =
+  dec.decode(bytes, { reduce: 2 });</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-row">
+      <span><a href="https://github.com/jmhmd/htj2k-blood" target="_blank" rel="noopener">github.com/jmhmd/htj2k-blood</a></span>
+      <span class="muted" id="measured"></span>
+    </div>
+  </footer>
+
+  <script type="module" src="page.js"></script>
+</body>
+</html>

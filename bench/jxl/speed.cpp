@@ -1,4 +1,4 @@
-// Native times for bench/jxl/compare.mjs, all in one thread: this repo's JPEG XL and HTJ2K decoders, libjxl, OpenJPH and libjpeg-turbo.
+// Native times for bench/jxl/compare.mjs, all in one thread: this repo's JPEG XL and HTJ2K decoders, libjxl, jxl-rs, jxl-oxide, OpenJPH and libjpeg-turbo.
 //   speed ROUNDS NAME...    pictures of build/jxl/corpus. One JSON line for each decoder, form and size: the median over rounds, in ms for a picture
 // A round decodes all pictures one after another, as an application would. The same one again and again would suit the processor's branch prediction too well.
 #include <algorithm>
@@ -20,7 +20,7 @@ uint32_t jb_frame_info(void*, const uint8_t*, size_t, uint32_t, uint32_t*, size_
 uint32_t jb_frame(void*, const uint8_t*, size_t, int16_t*, size_t, uint8_t*, size_t);
 }
 typedef std::vector<uint8_t> Bytes;
-typedef int (*Htj2k)(const uint8_t* data, uint32_t len, uint8_t* out, uint32_t room, uint32_t* info, uint32_t reduce);
+typedef int (*Frame)(const uint8_t* data, uint32_t len, uint8_t* out, uint32_t room, uint32_t* info, uint32_t reduce);
 
 static void need(bool ok, const std::string& what) { if (!ok) { fprintf(stderr, "%s\n", what.c_str()); exit(1); } }
 // Some decoders read a little past the end.
@@ -69,8 +69,10 @@ static bool turbo(const File& f, int reduce) {
   while (c.output_scanline < c.output_height) { JSAMPROW row = &room[size_t(c.output_scanline) * c.output_width * c.output_components]; jpeg_read_scanlines(&c, &row, 1); }
   jpeg_finish_decompress(&c); jpeg_destroy_decompress(&c); return true;
 }
-static std::function<bool(const File&, int)> htj2k(const char* library) {
-  void* l = dlopen(library, RTLD_NOW | RTLD_LOCAL); need(l, std::string(library) + ": run scripts/build.sh"); Htj2k f = (Htj2k)dlsym(l, "c_frame");
+// The others, with the interface that bench/ref/ojph_frame.cpp describes.
+static std::function<bool(const File&, int)> wrapped(const std::string& name) {
+  std::string at = "build/rivals/native/" + name + ".dylib"; void* l = dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL);
+  need(l, at + ": run scripts/build.sh and scripts/build-rivals.sh"); Frame f = (Frame)dlsym(l, "c_frame");
   return [f](const File& a, int reduce) { uint32_t info[5]; return !f(a.bytes.data(), uint32_t(a.size), room.data(), uint32_t(room.size()), info, reduce); };
 }
 
@@ -82,10 +84,11 @@ int main(int argc, char** argv) {
     for (int f = 0; f < 3; f++) { boxed[f].push_back(read(n + "-" + files[f] + ".jxl")); bare[f].push_back(codestream(boxed[f].back())); }
     same.push_back(read(h + "-same.j2c")); lossless.push_back(read(h + "-lossless.j2c"));
   }
-  std::vector<Case> cases; auto ours = htj2k("build/rivals/native/blood.dylib"), openjph = htj2k("build/rivals/native/openjph.dylib");
+  std::vector<Case> cases; auto ours = wrapped("blood"), openjph = wrapped("openjph"), jxlrs = wrapped("jxlrs"), oxide = wrapped("oxide");
   for (int f = 0; f < 3; f++) {
     for (int r = 0; r < 4; r++) if (f == 0 || r % 3 == 0) cases.push_back({"blood", forms[f], r, blood, &bare[f], {}});
     for (int r : {0, 3}) cases.push_back({"libjxl", forms[f], r, libjxl, &boxed[f], {}});
+    if (f < 2) { cases.push_back({"jxlrs", forms[f], 0, jxlrs, &boxed[f], {}}); cases.push_back({"oxide", forms[f], 0, oxide, &boxed[f], {}}); }
   }
   for (int r = 0; r < 4; r++) {
     cases.push_back({"turbo", "jpeg", r, turbo, &jpeg, {}});
