@@ -119,6 +119,10 @@ current Chrome and the engine of the current Safari.
   itself comes back exactly. Without the prediction the files would take 14% more.
 - **Some lossy JPEG 2000 slides** have colour at half the width. Recoding keeps that, and the decoder shows it, but DICOM has no name for it in HTJ2K. The
   file is labelled `YBR_FULL`.
+- **Cornerstone's own HTJ2K decoder** (`codec-openjph` 2.4.13) shows colour that is labelled `YBR_FULL` or `RGB` wrong, without an error, and never finishes
+  if the colour has half the height. The frames are right, and other decoders show them so. With the labels `YBR_RCT` and `YBR_ICT`, which most colour gets
+  here, and with grey it has no trouble. Its encoder [makes the same mistake](../htj2k/README.md#public-test-suites): colour frames that it wrote without a
+  colour transform look wrong in every other decoder. `ingest()` cannot notice that, because it keeps HTJ2K as it comes.
 - **Small pictures inside the header** (icons) are left out of the new file if they are compressed, and so are digital signatures, which no longer hold.
 - **UIDs** stay the same, since the picture does.
 
