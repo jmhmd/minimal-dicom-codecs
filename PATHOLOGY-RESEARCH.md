@@ -109,6 +109,7 @@ Radiology frames from this repo's benchmark, and 12 fluorescence tiles. Sizes ar
 ## Packing without loss
 
 `pack` and `unpack` in [common.py](bench/pathology/common.py) show it. 14,768 tiles of 272 random slides came back byte for byte.
+[`ingest()`](ingest/README.md) does it for slides that are DICOM files.
 
 - **A JPEG XL file made from a JPEG has two parts:** the picture, and 271 bytes that say how to rebuild the JPEG. The second part was the same for all tiles
   of a slide, in every slide. Store it once per slide and only the picture per tile, which browsers read just as well. Otherwise the slides take 0.69 instead
@@ -179,6 +180,8 @@ and the JPEG comes back exactly, but every JPEG XL decoder shows the picture too
 - **Add it back in the shader.** The constant is (1024 mod *q*) / 8, where *q* is the first entry of the JPEG table. It costs nothing there.
 - **Store it for each level.** Smaller levels have finer tables and are only 0.1 to 0.5 too dark, so without the correction the brightness jumps while zooming.
 - **After that** the picture is as close to the scan as what a JPEG decoder shows: a score of 78.0 against 78.1 at quality 30, and of 88.0 against 88.3 at 70.
+- **Single pixels** still differ by up to 36, about 1 on average, because libjxl predicts red and blue from green, and JPEG XL decoders undo that without the
+  rounding of the JPEG. Packing without the prediction would take 14% more.
 - **Not affected:** slides of the newer kind, and what jpegli writes.
 - No report of this was found among libjxl's issues.
 

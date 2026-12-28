@@ -1,0 +1,9 @@
+{
+  "name": "dicom-ingest",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "node": "./node.mjs", "default": "./index.mjs" },
+    "./*": "./*"
+  }
+}

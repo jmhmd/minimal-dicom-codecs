@@ -1,7 +1,8 @@
 # Medical image decoders in Blood
 
 Two small, fast decoders for browsers and native programs, written in [Blood](https://github.com/anomalyco/blood) without unsafe code: baseline WebAssembly
-SIMD, one thread, no imports. Both give a smaller picture from just the beginning of a file. There are no encoders.
+SIMD, one thread, no imports. Both give a smaller picture from just the beginning of a file. The files for them come from [`ingest()`](ingest/README.md), which
+converts DICOM images with the usual encoders and checks every result.
 
 | | [HTJ2K](htj2k/README.md) | [JPEG XL](jxl/README.md) |
 |---|---|---|
@@ -27,8 +28,10 @@ wanted. Images without loss would take much longer. But it packs JPEG files 8 to
 - `htj2k/`, `jxl/`: a Blood package each, with its README, benchmarks, tests and test data. They share no code.
 - `web/`: the JavaScript host of each, `htj2k.mjs` and `jxl.mjs`. An application needs one of these, its module from `build/dist/`, and the `NOTICE` of
   its package.
+- `ingest/`: from DICOM images to files for the decoders, in browsers and with Node. JavaScript, and a thin layer over the encoders in C++.
 - `scripts/`: builds and checks. `scripts/build.sh` and `scripts/test.sh` do both decoders, or one with `htj2k` or `jxl` behind them. What they need first is
-  under "Running it" in each README: [HTJ2K](htj2k/README.md#running-it), [JPEG XL](jxl/README.md#running-it).
+  under "Running it" in each README: [HTJ2K](htj2k/README.md#running-it), [JPEG XL](jxl/README.md#running-it). `scripts/build-ingest.sh` builds `ingest/`, and
+  `scripts/test.sh ingest` checks it.
 - `bench/`: comparisons with other decoders. Those for JPEG XL are in `bench/jxl/`.
 - `docs/`: the two pages.
 

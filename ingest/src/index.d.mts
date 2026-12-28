@@ -1,0 +1,136 @@
+/** Turns DICOM images into files for the HTJ2K and JPEG XL decoders of this repository, or says why they have to stay as they are. */
+
+/** Why an image has to stay as it is. */
+export type Reason =
+  | "not-dicom"
+  /** The file is cut off, or its image data cannot be decoded. */
+  | "damaged"
+  /** The transfer syntax is not known, or the image data does not go with it. */
+  | "syntax"
+  | "no-image"
+  /** What the header says does not go with the image data, or frames are of different kinds. */
+  | "header"
+  | "float"
+  /** Masks of 1 bit are smaller with other compression. */
+  | "one-bit"
+  /** Grey values that need more than 25 bits, or colour with more than 16 for each channel. */
+  | "too-many-bits"
+  /** For the decoders, or for the memory there is. */
+  | "too-large"
+  | "video"
+  /** Neither grey nor three colour channels of a known kind. */
+  | "colour"
+  /** JPEG with arithmetic coding, in several layers of size, or with colour channels of unusual sizes. */
+  | "jpeg-kind"
+  /** Lossy JPEG 2000 in several tiles, or HTJ2K in several tiles or quality layers. */
+  | "tiles"
+  /** JPEG XL that was not made from a JPEG file. */
+  | "jxl-not-jpeg"
+  /** An overlay lies in the unused bits of the pixels, and would be lost. */
+  | "overlay-in-pixels"
+  /** The result was not right. This is a mistake in a codec, not in the image. */
+  | "check-failed";
+
+/** How the image data arrived. */
+export type Kind =
+  | "uncompressed" | "rle" | "jpeg" | "jpeg-12-bit" | "jpeg-lossless" | "jpeg-ls" | "jpeg-ls-near" | "jpeg-2000" | "jpeg-2000-lossy" | "htj2k" | "jpeg-xl";
+
+export interface Rejected {
+  rejected: { reason: Reason; message: string };
+}
+
+export interface Decision {
+  rejected?: undefined;
+  /** Which decoder shows it: web/htj2k.mjs or web/jxl.mjs. */
+  format: "htj2k" | "jpeg-xl";
+  /** UID of the new transfer syntax. */
+  transferSyntax: string;
+  from: Kind;
+}
+
+export interface FrameInfo {
+  /** How many bytes from the beginning of the frame each size takes: the full one, then 1:2, 1:4 and so on. */
+  breakpoints: number[];
+  /**
+   * What to add to red, green and blue after decoding, in levels of 255. Only for some frames made from JPEG files that hold these colours directly, as those
+   * of older slides do: libjxl makes them a little darker.
+   */
+  brightness?: number[];
+}
+export interface Frame extends FrameInfo {
+  bytes: Uint8Array;
+}
+
+export interface DicomElement {
+  vr: string;
+  Value?: unknown[];
+  InlineBinary?: string;
+}
+/** A header as DICOM JSON (PS3.18 F.2), without the pixels. */
+export type DicomJson = Record<string, DicomElement>;
+
+export interface Saved extends Decision {
+  /** The new header. (0008,3002), which is only used in DICOMweb, has the new transfer syntax. */
+  metadata: DicomJson;
+  /** The fields of the header that have changed, with their new values, or null for those that are gone. */
+  changes: Record<string, DicomElement | null>;
+  frames: FrameInfo[];
+}
+export interface Converted extends Saved {
+  frames: Frame[];
+  /** A complete DICOM file (PS3.10) with a fragment for each frame. */
+  toFile(): Blob;
+}
+
+type Later<T> = T | Promise<T>;
+export type Source = Later<Blob | Response | ArrayBuffer | ArrayBufferView>;
+
+export interface Ingest<S = Source> {
+  /** Converts an image and checks the result with the decoders. What is wrong with the image does not throw, but gives `rejected`. */
+  (source: S): Promise<Converted | Rejected>;
+  /** The same for long clips: `save` gets each frame in turn as soon as it is done, and the next ones wait for it. */
+  (source: S, options: { save(frame: Frame, index: number): unknown }): Promise<Saved | Rejected>;
+  /** What would become of an image, from its header and first frame. Converting can still refuse it. */
+  check(source: S): Promise<Decision | Rejected>;
+  /** The JPEG file that a JPEG XL frame was made from, byte for byte. */
+  restoreJpeg(frame: Uint8Array): Promise<Uint8Array>;
+}
+
+/** Samples of a pixel next to each other, in the smallest type that takes `bits`. */
+export interface Pixels {
+  pixels: Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array;
+  width: number;
+  height: number;
+  components: number;
+  bits: number;
+  signed: boolean;
+}
+
+/**
+ * The work that can be given to other codecs. Each function throws a CodecError for images that it cannot do; any other error ends ingest(). The files that
+ * they make are checked in the same way, whoever made them. The pixels that the last three give are taken as right.
+ */
+export interface Codecs {
+  /** HTJ2K without loss, in one tile and one quality layer, in the order RPCL with all lengths in the header (TLM). `transform`: the colour transform RCT. */
+  pixelsToHtj2k(image: Pixels, options: { transform: boolean; levels: number }): Later<Uint8Array>;
+  /** Recodes a JPEG 2000 codestream as HTJ2K, in the same order and with TLM, without changing the picture. */
+  jpeg2000ToHtj2k(codestream: Uint8Array): Later<Uint8Array>;
+  /** Packs a JPEG file with all it takes to rebuild it, with `steps` so that 1:4 and 1:2 come before the rest, as with cjxl --progressive_ac. */
+  jpegToJxl(jpeg: Uint8Array, options: { steps: boolean }): Later<Uint8Array>;
+  jxlToJpeg(jxl: Uint8Array): Later<Uint8Array>;
+  /** JPEG without loss, and of 12 bits. */
+  jpegToPixels(jpeg: Uint8Array): Later<Pixels>;
+  jpegLsToPixels(jpegLs: Uint8Array): Later<Pixels>;
+  jpeg2000ToPixels(codestream: Uint8Array): Later<Pixels>;
+}
+export class CodecError extends Error {
+  constructor(message: string);
+}
+
+export interface Options {
+  /** Replaces some of the standard codecs. */
+  codecs?: Partial<Codecs>;
+  /** Where the modules come from, if not from next to this file. The names are htj2k, jxl, openjph, openhtj2k, libjxl, libjpeg, charls and openjpeg. */
+  load?(name: string): Later<Response | BufferSource | WebAssembly.Module>;
+}
+export function createIngest(options?: Options): Promise<Ingest>;

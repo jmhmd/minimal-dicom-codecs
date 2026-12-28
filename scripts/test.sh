@@ -1,6 +1,6 @@
 #!/bin/sh
 # Every check. Run scripts/build.sh first.
-#   test.sh [htj2k|jxl]    in about 90 seconds and 65, default one after the other
+#   test.sh [htj2k|jxl|ingest]    in about 90, 65 and 45 seconds, default one after the other. The last one needs scripts/build-ingest.sh
 # For both:
 #   safety     nothing in a decoder switches Blood's checks off
 #   check      types
@@ -28,8 +28,18 @@
 #   damage     damaged files in WebAssembly, each followed by the same file without damage; the second half never seen before
 #   starts     damage to what the 1:8 image needs, on more files, never seen before
 #   random     pictures and settings that no run before had, with the native library
+# ingest:
+#   native     every test file and what else can be handed over, and codecs that go wrong on purpose, with the native codecs
+#   wasm       the same in WebAssembly
+#   chrome, safari    the test files in Chrome, and in Safari's engine on macOS
+#   damage     damaged files, never seen before, with the native codecs
+#   damage-wasm       the same in WebAssembly
 cd "$(dirname "$0")/.."
-if [ -z "$1" ]; then scripts/test.sh htj2k; bad=$?; scripts/test.sh jxl && exit $bad; exit 1; fi
+if [ -z "$1" ]; then
+  bad=0
+  for part in htj2k jxl $([ ! -e build/dist/ingest/index.mjs ] || echo ingest); do scripts/test.sh $part || bad=1; done
+  exit $bad
+fi
 D=$(mktemp -d); N=$(($(date +%s) % 1000000000))
 job() { n=$1; from=$(date +%s); shift; ("$@") >"$D/$n" 2>&1 && : >"$D/$n.ok"; echo "$from $(date +%s)" >"$D/$n.time"; }
 # Test runs in one project wait for each other, so each gets a copy.
@@ -50,6 +60,11 @@ if [ "$1" = jxl ]; then
   { job safety scripts/check-safety.sh; job check check jxl; job proofs scripts/check-proofs.sh jxl; job seeds jxl_tests --release --seeds 100:1000; job more-seeds jxl_tests --release --seeds $N:1000; } &
   { THREADS=3 job corpus corpus; job safari safari; job host node scripts/check-jxl.mjs; THREADS=3 job random random $N; job damage node scripts/check-jxl.mjs damage 3000 1; job more-damage node scripts/check-jxl.mjs damage 3000 $N; job starts node scripts/check-jxl.mjs starts 200000 $N; } &
   THREADS=2 job mutants python3 -I scripts/mutants.py "$D" jxl &
+elif [ "$1" = ingest ]; then
+  all="native wasm chrome safari damage damage-wasm"; ingest() { node scripts/check-ingest.mjs "$@"; }
+  { job native ingest native; job wasm ingest wasm; job chrome ingest chrome; job safari ingest safari; } &
+  job damage ingest damage native 40 $N &
+  job damage-wasm ingest damage wasm 40 $((N + 1)) &
 else
   all="safety check proofs tests tests-whole tests-damaged seeds more-seeds mutants more-mutants native wasm wavelet frames safari native-frames suites host fuzz more-fuzz"
   THREADS=4 job mutants python3 -I scripts/mutants.py "$D" 3 0 1 &
