@@ -147,7 +147,8 @@ class Watched extends Uint8Array { subarray(from, to) { this.most = Math.max(thi
 }
 
 // Errors say why, and the next frame decodes as if nothing had happened.
-fails("incomplete", 4, () => decoder.decode(new Uint8Array(0)));
+const fresh = await createDecoder(wasm); // its memory has not grown yet
+for (const d of [decoder, fresh]) fails("incomplete", 4, () => d.decode(new Uint8Array(0)));
 fails("incomplete", 4, () => decoder.breakpoints(bytes.subarray(0, 60)));
 fails("incomplete", 4, () => decoder.decode(bytes.subarray(0, bytes.length >> 1)));
 fails("damaged", 1, () => decoder.decode(new Uint8Array(100)));

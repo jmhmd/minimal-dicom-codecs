@@ -121,6 +121,7 @@ class Decoder {
     const said = this.#state + wasm.hb_decoder_size(), data = (said + 4 * INFO + 15) & ~15;
     const frame = { bytes, said, data, room: Infinity, base: 0, length: 0, part: 0, words: 0, wordsWide: 0, needed: 0, row: 0, rows: 0, scratch: 0, stripe: 0, isPart: false, info: null };
     this.#frame = null;
+    this.#need(data);
     this.#fill(frame, START);
     let status;
     do status = this.#call(() => wasm.hb_frame_info(this.#state, frame.data, frame.length, Math.min(reduce, 32), said, INFO, rgb ? 1 : 0));
