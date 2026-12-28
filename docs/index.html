@@ -14,7 +14,7 @@
         <h1>htj2k-blood</h1>
         <p class="tagline">
           An HTJ2K (ITU-T T.814) decoder written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>.
-          Baseline WebAssembly SIMD, one thread, no imports, no allocator, no unsafe code. 26&nbsp;KB brotli.
+          Baseline WebAssembly SIMD, one thread, no imports, no allocator, no unsafe code. 27&nbsp;KB brotli.
         </p>
       </div>
       <nav class="nav" aria-label="Sections">
@@ -162,7 +162,7 @@
           <p>
             Most WebAssembly HTJ2K decoders keep the whole coded stream and the whole output image in Wasm linear memory
             (55 to 177&nbsp;MB on a mammogram or 4K frame) and drop to 32-bit block paths whenever a 16-bit header allows more than 14 bits, even though almost no rows need them.
-            This decoder was built to stay small over the wire (26&nbsp;KB brotli), keep memory bounded by image width rather than height, and decode quickly on both desktop browsers and phones without unsafe code.
+            This decoder was built to stay small over the wire (27&nbsp;KB brotli), keep memory bounded by image width rather than height, and decode quickly on both desktop browsers and phones without unsafe code.
           </p>
 
           <h3>Design choices</h3>
@@ -170,25 +170,28 @@
             <li><strong>Streaming memory:</strong> packet headers are indexed once, then rows are pulled on demand through 4-row (5/3) or 6-row (9/7) ring buffers and a 256&nbsp;KB stream window. Scratch starts at 16 bits and widens mid-frame only if needed.</li>
             <li><strong>Block throughput:</strong> bit-stuffing is stripped 16 bytes at a time into flat buffers, MEL runs are queued ahead, and four width-matched blocks are VLC-decoded side by side to hide lookup latency.</li>
             <li><strong>Narrow SIMD and fused passes:</strong> each quad row picks 8-bit or 16-bit SIMD lanes from its actual exponents. Wavelet lifting steps run in one horizontal and one vertical sweep, skipping zero bands and packing pixels into 64&nbsp;KB output stripes.</li>
-            <li><strong>Checked safety:</strong> written in Blood with zero <code>unsafe</code> blocks. <code>blood profile --prove</code> verifies that per-row preconditions eliminate every in-loop bounds check across all 29 hot kernels.</li>
+            <li><strong>Checked safety:</strong> written in Blood with zero <code>unsafe</code> blocks. <code>blood profile --prove</code> verifies that per-row preconditions eliminate every in-loop bounds check across all 32 hot kernels.</li>
           </ul>
 
           <h3>Use cases</h3>
           <ul class="plain-list">
             <li><strong>Radiology web viewers:</strong> CT, MR, X-ray, and 3064x4774 mammograms at full 12/16-bit precision for Window/Level without exhausting browser worker memory.</li>
-            <li><strong>Progressive loading:</strong> <code>breakpoints()</code> reports the exact leading bytes needed for each resolution on RPCL/TLM streams, painting a 1/4-size preview from 2 to 30% of the file while lossless data arrives.</li>
+            <li><strong>Progressive loading:</strong> <code>breakpoints()</code> reports the exact leading bytes needed for each resolution on RPCL/TLM streams, painting a 1/4-size preview from 6 to 12% of a lossless file while the rest arrives.</li>
             <li><strong>16-bit fluorescence and J2K pathology:</strong> lossless 16-bit tiles decode 5 to 38x faster than lossless JPEG XL in Wasm, and lossless JPEG 2000 to HTJ2K transcoding speeds up tile viewing ~4x.</li>
-            <li><strong>Mobile, edge, and native:</strong> 26&nbsp;KB brotli loads in 0.4&nbsp;ms with zero Wasm imports or allocator, and the same source builds natively as <code>libhtj2k_blood.a</code>.</li>
+            <li><strong>Mobile, edge, and native:</strong> 27&nbsp;KB brotli loads in 0.4&nbsp;ms with zero Wasm imports or allocator, and the same source builds natively as <code>libhtj2k_blood.a</code>.</li>
           </ul>
         </div>
 
         <div class="notes-side">
           <h3>Scope</h3>
           <p class="small">
-            <strong>Accepts:</strong> single tile at 0,0; one quality layer; HT blocks only; up to 4 unsubsampled components of equal depth (up to 16 bits, signed or unsigned); 5/3 and 9/7 wavelets; RCT and ICT; precincts of any size; LRCP, RLCP, RPCL (and single-precinct PCRL/CPRL).
+            <strong>Accepts:</strong> single tile at 0,0; one quality layer; HT blocks only; up to 4 components of equal depth (up to 16 bits, signed or unsigned); 4:2:2, 4:4:0, and 4:2:0 subsampling; lossless grayscale up to 32 bits, such as radiation dose maps; 5/3 and 9/7 wavelets; RCT and ICT; precincts of any size; LRCP, RLCP, RPCL (and single-precinct PCRL/CPRL).
           </p>
           <p class="small">
-            <strong>Refuses as unsupported:</strong> multiple tiles or layers, subsampling, per-component coding styles, ROI, packed packet headers, legacy J2K blocks, and Part-2 transforms. Decoder only.
+            <strong>Refuses as unsupported:</strong> multiple tiles or layers, other subsampling, some images whose values need more than 25 bits, per-component coding styles, ROI, packed packet headers, legacy J2K blocks, and Part-2 transforms. Decoder only.
+          </p>
+          <p class="small">
+            <a href="https://github.com/jmhmd/htj2k-blood/blob/main/FORMATS.md" target="_blank" rel="noopener">What each DICOM image format can be converted to</a>, and what has to stay as it is.
           </p>
 
           <h3>API</h3>

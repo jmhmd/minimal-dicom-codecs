@@ -1,4 +1,4 @@
-// Host for build/dist/htj2k.wasm in browsers, workers and Node. README.md describes its interface.
+// Host for build/dist/htj2k.wasm in browsers, workers and Node. htj2k/README.md describes its interface.
 //
 // The module hands out finished rows a stripe at a time, and they go straight to where they are wanted. So WebAssembly memory never holds
 // the whole image, nor all of a large coded frame.
@@ -60,23 +60,23 @@ class Decoder {
 
   decode(bytes, options = {}) {
     // A target may also stand alone.
-    const { reduce = 0, target } = options?.byteLength === undefined ? (options ?? {}) : { target: options };
+    const { reduce = 0, rgb = false, target } = options?.byteLength === undefined ? (options ?? {}) : { target: options };
     let pixels, all, rowBytes = 0;
     const info = this.decodeRows(bytes, (rows, y, { width, height, components, bits, signed }) => {
       if (!all) {
         // Not before the first rows are there: a damaged header can claim any size.
-        const type = bits > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array, count = width * height * components;
+        const type = bits > 16 ? (signed ? Int32Array : Uint32Array) : bits > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array, count = width * height * components;
         pixels = target ? new type(target.buffer ?? target, target.byteOffset ?? 0, count) : new type(count);
         all = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
         rowBytes = all.length / height; // a whole number, unlike y / height
       }
       all.set(rows, y * rowBytes);
-    }, { reduce });
+    }, { reduce, rgb });
     return { ...info, pixels };
   }
 
-  decodeRows(bytes, use, { reduce = 0 } = {}) {
-    const frame = this.#open(bytes, reduce), { info, row, needed } = frame, total = frame.bytes.length, reduced = reduce > 0;
+  decodeRows(bytes, use, { reduce = 0, rgb = false } = {}) {
+    const frame = this.#open(bytes, reduce, rgb), { info, row, needed } = frame, total = frame.bytes.length, reduced = reduce > 0;
     const { hb_window, hb_frame, memory } = this.#wasm, state = this.#state;
     let limit = reduced && needed ? Math.min(needed, total) : total, y = 0, done = 0, rows = 0;
     this.#prepare(frame, limit, reduced);
@@ -114,7 +114,7 @@ class Decoder {
   }
 
   // In memory lie the state, what the module says about the frame, a window onto the coded frame, scratch memory, and a stripe of rows.
-  #open(bytes, reduce) {
+  #open(bytes, reduce, rgb = false) {
     if (!(reduce >= 0)) throw new RangeError(`reduce is ${reduce}, not 0 or more`);
     if (!(bytes instanceof Uint8Array)) bytes = ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
     const wasm = (this.#wasm ??= new WebAssembly.Instance(this.#module, {}).exports);
@@ -123,11 +123,11 @@ class Decoder {
     this.#frame = null;
     this.#fill(frame, START);
     let status;
-    do status = this.#call(() => wasm.hb_frame_info(this.#state, frame.data, frame.length, Math.min(reduce, 32), said, INFO));
+    do status = this.#call(() => wasm.hb_frame_info(this.#state, frame.data, frame.length, Math.min(reduce, 32), said, INFO, rgb ? 1 : 0));
     while (status === INCOMPLETE && this.#fill(frame, 2 * frame.length));
     if (status) throw new FrameError(status);
-    const [width, height, components, bits, signed, size, wordsWide, levels, halved, needed, words, part] = new Uint32Array(wasm.memory.buffer, said, 12);
-    frame.info = { width, height, components, bits, signed: signed === 1, levels, reduce: halved };
+    const [width, height, components, bits, signed, size, wordsWide, levels, halved, needed, words, part, halves] = new Uint32Array(wasm.memory.buffer, said, 13);
+    frame.info = { width, height, components, bits, signed: signed === 1, levels, reduce: halved, subsampled: halves > 0 };
     frame.wordsWide = wordsWide;
     frame.words = words;
     frame.part = part;

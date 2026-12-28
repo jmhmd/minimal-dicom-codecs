@@ -191,6 +191,9 @@ function showError(msg) {
   el.textContent = msg || "";
 }
 
+// Subsampled colour is always YCbCr.
+const decodeAt = (bytes, reduce, { subsampled } = state.fullInfo) => state.decoder.decode(bytes, { reduce, rgb: subsampled });
+
 function stopProgressive() {
   if (state.progressiveTimer) {
     clearTimeout(state.progressiveTimer);
@@ -256,7 +259,7 @@ function selectResolution(reduce, { freshDecode = true } = {}) {
   if (freshDecode && state.decoder && state.bytes) {
     const slice = state.bytes.subarray(0, item.prefixBytes);
     const t0 = performance.now();
-    item.frame = state.decoder.decode(slice, { reduce });
+    item.frame = decodeAt(slice, reduce);
     ms = performance.now() - t0;
     item.decodeMs = ms;
   }
@@ -289,15 +292,30 @@ function loadCodestream(rawBytes, fileName) {
   showError(null);
   $("live-bench-box").hidden = true;
 
-  const { bytes, container } = extractCodestream(rawBytes);
-  let fullInfo, bp;
+  const { bytes, container } = extractCodestream(rawBytes), levels = [];
+  let fullInfo;
   try {
     fullInfo = state.decoder.info(bytes);
-    bp = state.decoder.breakpoints(bytes);
+    const bp = state.decoder.breakpoints(bytes);
+    for (let r = 0; r <= fullInfo.levels; r++) {
+      const prefixBytes = bp[r] && bp[r] <= bytes.length ? bp[r] : bytes.length;
+      const prefix = bytes.subarray(0, prefixBytes);
+      const t0 = performance.now();
+      let frame;
+      try {
+        frame = decodeAt(prefix, r, fullInfo);
+      } catch {
+        const t1 = performance.now();
+        frame = decodeAt(bytes, r, fullInfo);
+        levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes: bytes.length, pct: 100, decodeMs: performance.now() - t1, frame });
+        continue;
+      }
+      levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes, pct: (100 * prefixBytes) / bytes.length, decodeMs: performance.now() - t0, frame });
+    }
   } catch (e) {
     if (e instanceof FrameError) {
       const extra = e.reason === "unsupported"
-        ? " Accepts single-tile, 1-layer, unsubsampled HTJ2K streams up to 16 bits."
+        ? " Accepts HTJ2K with one tile and one layer, up to 16 bits, or lossless grayscale up to 32 bits if the values are not too large."
         : "";
       showError(`Cannot decode "${fileName}": ${e.reason}.${extra}`);
     } else {
@@ -309,23 +327,6 @@ function loadCodestream(rawBytes, fileName) {
   state.fileName = fileName;
   state.bytes = bytes;
   state.fullInfo = fullInfo;
-
-  const levels = [];
-  for (let r = 0; r <= fullInfo.levels; r++) {
-    const prefixBytes = bp[r] && bp[r] <= bytes.length ? bp[r] : bytes.length;
-    const prefix = bytes.subarray(0, prefixBytes);
-    const t0 = performance.now();
-    let frame;
-    try {
-      frame = state.decoder.decode(prefix, { reduce: r });
-    } catch {
-      const t1 = performance.now();
-      frame = state.decoder.decode(bytes, { reduce: r });
-      levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes: bytes.length, pct: 100, decodeMs: performance.now() - t1, frame });
-      continue;
-    }
-    levels.push({ reduce: r, width: frame.width, height: frame.height, prefixBytes, pct: (100 * prefixBytes) / bytes.length, decodeMs: performance.now() - t0, frame });
-  }
   state.levels = levels;
 
   if (fullInfo.components === 1) {
@@ -388,12 +389,12 @@ function loadCodestream(rawBytes, fileName) {
   const smallest = levels[levels.length - 1];
   $("strip-summary").textContent = `${levels.length} levels, smallest from ${fmtBytes(smallest.prefixBytes)} (${smallest.pct.toFixed(1)}%)`;
 
-  const rawBytesCount = fullInfo.width * fullInfo.height * fullInfo.components * (fullInfo.bits > 8 ? 2 : 1);
+  const rawBytesCount = fullInfo.width * fullInfo.height * fullInfo.components * (fullInfo.bits > 16 ? 4 : fullInfo.bits > 8 ? 2 : 1);
   const ratio = rawBytesCount / bytes.length;
   const bpp = (bytes.length * 8) / (fullInfo.width * fullInfo.height * fullInfo.components);
   const metaRows = [
     ["Size", `${fullInfo.width} x ${fullInfo.height}`],
-    ["Samples", `${fullInfo.bits}-bit ${fullInfo.signed ? "signed" : "unsigned"}, ${fullInfo.components} ch`],
+    ["Samples", `${fullInfo.bits}-bit ${fullInfo.signed ? "signed" : "unsigned"}, ${fullInfo.components} ch${fullInfo.subsampled ? ", subsampled" : ""}`],
     ["Coded", `${fmtBytes(bytes.length)} (${bpp.toFixed(2)} b/sample)`],
     ["Ratio", `${ratio.toFixed(1)}x vs ${fmtBytes(rawBytesCount)}`],
     ["Levels", `${fullInfo.levels} (${fullInfo.levels + 1} sizes)`],
@@ -454,12 +455,12 @@ function runLiveBenchmark() {
     setTimeout(() => {
       const slice = state.bytes.subarray(0, item.prefixBytes);
       const reduce = item.reduce;
-      for (let i = 0; i < 6; i++) state.decoder.decode(slice, { reduce });
+      for (let i = 0; i < 6; i++) decodeAt(slice, reduce);
       const runs = 30;
       const times = [];
       for (let i = 0; i < runs; i++) {
         const t0 = performance.now();
-        state.decoder.decode(slice, { reduce });
+        decodeAt(slice, reduce);
         times.push(performance.now() - t0);
       }
       times.sort((a, b) => a - b);
