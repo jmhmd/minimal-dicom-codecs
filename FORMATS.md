@@ -55,9 +55,9 @@ images that are too large, and for video. Cornerstone's loader also reads JPEG, 
 
 `ingest()` follows them. They are here for whoever writes another one.
 
-1. **Compare before deleting anything.** Decode the new file with the decoder here and compare every pixel; only lossy JPEG 2000 may be off by 1, from
-   rounding. For JPEG XL also rebuild the JPEG file with libjxl and compare every byte. If any step fails, keep the original. That also covers whatever the
-   list above lacks.
+1. **Compare before deleting anything.** Decode the new file with the decoder here. For HTJ2K compare every pixel; only lossy JPEG 2000 may be off by 1, from
+   rounding. For JPEG XL rebuild the JPEG file with libjxl and compare every byte. If any step fails, keep the original. That also covers whatever the list
+   above lacks.
 2. **Go by the image data, not by the label.** `.4.51` holds JPEG of 8 or of 12 bits.
 3. **Take the number of bits from the pixels, not from Bits Stored.** In 5 of 943 frames the values needed more bits than the header says.
 4. **Recode all of `.4.91` without going through pixels,** even if it uses the wavelet for images without loss. It can be lossy all the same, and its pixels

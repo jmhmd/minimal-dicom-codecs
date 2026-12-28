@@ -2,12 +2,12 @@
 
 An HTJ2K (ITU-T T.814) frame decoder in [Blood](https://github.com/anomalyco/blood), tuned for browsers and small devices: baseline
 WebAssembly SIMD, one thread, no imports, no unsafe code. It takes a codestream, lossless (5/3) or lossy (9/7), and hands out packed
-pixels a few rows at a time, at full size or with width and height halved a number of times. For a smaller size the beginning of a
-frame is enough. There is no encoder.
+pixels a few rows at a time, at full size or with width and height halved a number of times. For such a subresolution the beginning
+of a frame is enough. There is no encoder.
 
 Commands and paths such as `scripts/` and `bench/` start from the root of the repository, one folder up. `src/`, `testdata/` and `NOTICE` are here.
 
-**Interactive demo:** [`docs/`](../docs/index.html) (served via GitHub Pages at [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/), or locally with `python3 -m http.server --directory docs`). Rebuild its static assets after a new build or benchmark run with `node scripts/build-demo.mjs`.
+**Interactive demo:** [`docs/htj2k/`](../docs/htj2k/index.html) (served via GitHub Pages at [jmhmd.github.io/minimal-dicom-codecs/htj2k](https://jmhmd.github.io/minimal-dicom-codecs/htj2k/), or locally with `python3 -m http.server --directory docs`). Rebuild its static assets after a new build or benchmark run with `node scripts/build-demo.mjs`.
 
 ## Result
 
@@ -86,7 +86,7 @@ The first frames cost more, because the engine has not optimised the module yet 
 | CT1, efficiency cores | 2.1 | 15.7 | 7.5 | 3.4 | 11.2 | 43.6 | 19.7 | 10.1 |
 | RG3, efficiency cores | 2.1 | 54.5 | 25.9 | 23.6 | 11.7 | 140.3 | 93.6 | 90.7 |
 
-### Smaller sizes
+### Subresolutions
 
 Halved once, twice and so on, from just the bytes that this takes. These frames are RPCL without tile-part lengths in their headers.
 
@@ -359,7 +359,7 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
   made from. The module refuses 287 files as unsupported, most of them conformance files. It agrees with OpenJPH that 16 are damaged, and
   refuses one more that OpenJPH accepts (a comment marker with an impossible length). One that OpenJPH fails on is decoded, but
   nothing confirms its pixels.
-- Each of these frames is also decoded at every smaller size, 661 in all, from the whole frame and from just the bytes that `breakpoints` names, and
+- Each of these frames is also decoded at every subresolution, 661 in all, from the whole frame and from just the bytes that `breakpoints` names, and
   compared with OpenJPH. One byte less must be refused as incomplete. At one more size, the 32nd halving, OpenJPH fails.
 - Every frame is decoded three times: with both functions of the host, and in a single call with memory of exactly the promised size, full of rubbish.
   Nothing may be written behind it, and the stack must stay below half of its 32 KB (4.8 KB is the most seen).
@@ -367,7 +367,7 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 - `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, one in eight with subsampled colour and one in sixteen with more than 16 bits,
   has OpenJPH code them, and compares, natively too.
   RGB is checked against the formula, and against frames with a transform of their own. Half of each run is new. Lossless
-  frames must give back the original; lossy ones may differ from OpenJPH's by 1, with the same squared error overall. Smaller sizes of lossless frames
+  frames must give back the original; lossy ones may differ from OpenJPH's by 1, with the same squared error overall. Subresolutions of lossless frames
   must equal what the forward transform leaves of the original, which the script works out by itself.
 - The [public test suites](#public-test-suites), if `scripts/fetch-suites.sh` has got them.
 - Code blocks: every one must match OpenJPH's scalar decoder, natively and in wasm.

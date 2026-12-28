@@ -2,7 +2,7 @@
 
 A small decoder in [Blood](https://github.com/anomalyco/blood) for one kind of JPEG XL file: JPEG files that libjxl has packed without loss. DICOM calls
 that "JPEG XL JPEG Recompression". Baseline WebAssembly SIMD, one thread, no imports, no unsafe code. It gives the picture at full size, or with width and
-height halved up to three times. For a smaller size the beginning of a file is enough, if it was [made for that](#which-files-to-make). All other JPEG XL
+height halved up to three times. For such a subresolution the beginning of a file is enough, if it was [made for that](#which-files-to-make). All other JPEG XL
 files get the error `unsupported`, so that an application can hand them to libjxl.
 
 It was written to find out how fast such a decoder can get next to the [HTJ2K decoder](../htj2k/README.md), and so whether one format would do.
@@ -12,7 +12,7 @@ Commands and paths such as `scripts/` and `bench/` start from the root of the re
 ## Results
 
 One tissue tile of 512 x 512 on an Apple M2, one thread, in milliseconds, in WebAssembly but for the last column. [BENCHMARKS.md](BENCHMARKS.md) has more
-pictures, Chrome, Safari's engine, sizes and memory, and [a page](https://jmhmd.github.io/htj2k-blood/jxl/) from `docs/jxl/` sums it up. No phone and no other
+pictures, Chrome, Safari's engine, sizes and memory, and [a page](https://jmhmd.github.io/minimal-dicom-codecs/jxl/) from `docs/jxl/` sums it up. No phone and no other
 processor was measured.
 
 | | full size | 1:2 | 1:4 | 1:8 | full size, native |
@@ -27,7 +27,7 @@ processor was measured.
 | HTJ2K of the same size, OpenJPH | 4.1 | 1.3 | 0.35 | 0.11 | 3.1 |
 | JPEG, libjpeg-turbo | – | – | – | – | 0.96 |
 
-*With steps* means coded with `--progressive_ac`, so that 1:2 and 1:4 need only a part of the file. libjxl has no smaller sizes for these files.
+*With steps* means coded with `--progressive_ac`, so that 1:2 and 1:4 need only a part of the file. libjxl has no subresolutions for these files.
 
 ### How fast it gets
 
@@ -40,8 +40,8 @@ processor was measured.
   to 1.4 times as fast, but it seems to use several threads there.
 - **Against this repo's HTJ2K decoder, with files of the same size:** at full size plain files take 1.0 to 1.2 times as long, and those with steps 1.2 to 1.5
   times. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
-- **The same at 1:2, 1:4 and 1:8:** files with steps take 2 to 10 times as long as HTJ2K, plain ones up to 13 times. HTJ2K stores a small picture and what each
-  doubling adds to it, so a smaller one is less work. JPEG XL keeps the JPEG's blocks of 8 x 8 samples. Only 1:8 is stored apart from them, so 1:2 and 1:4 take
+- **The same at 1:2, 1:4 and 1:8:** files with steps take 2 to 10 times as long as HTJ2K, plain ones up to 13 times. HTJ2K stores the lowest resolution and what each
+  doubling adds to it, so a subresolution is less work. JPEG XL keeps the JPEG's blocks of 8 x 8 samples. Only 1:8 is stored apart from them, so 1:2 and 1:4 take
   all of a plain file.
 - **Against what HTJ2K costs:** HTJ2K files of that size have lost quality a second time (they are 35 to 45 dB from the JPEG's pixels). HTJ2K without
   loss takes about the same time, but 3 to 5 times as many bytes as the JPEG. JPEG XL with steps is 8 to 28% smaller than the JPEG and loses nothing.
@@ -136,7 +136,7 @@ images, other sizes of blocks, more than 8 bits, transparency, animations, filte
 
 ## What was left out
 
-- **A preview at full size.** It holds nothing that the smaller picture does not. Let the canvas or the GPU enlarge that.
+- **A preview at full size.** It holds nothing that the subresolution does not. Let the canvas or the GPU enlarge that.
 - **Going on with a decode when more data arrives.** Each size starts from the beginning. All four one after the other take 2 to 2.5 times as long as the full
   one alone.
 - **Parts of a picture.** Squares of 256 pixels are coded independently, so it could be added. Tiled slides do not need it.
@@ -157,7 +157,7 @@ images, other sizes of blocks, more than 8 bits, transparency, animations, filte
 5. Goes through a picture in rows of blocks across all groups, so scratch memory grows with the width only.
 6. Computes the inverse DCT in 16-bit numbers that count 64ths of a brightness step. The coefficients come with factors that leave one multiplication per
    input of a rotation. Blue and red mostly have nothing beyond the first 4 x 4 coefficients, and then go through it together, in registers all the way.
-   Smaller sizes have transforms of their own.
+   Subresolutions have transforms of their own.
 7. Checks bounds with masks into arrays of fixed size, which Blood can prove to be enough. `scripts/check-proofs.sh` makes sure that no checks come back.
 
 ## Checks

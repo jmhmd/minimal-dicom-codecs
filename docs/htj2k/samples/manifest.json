@@ -4,7 +4,7 @@
     "file": "samples/CT1.j2c",
     "label": "CT Scan",
     "kind": "Lossless 5/3 · 16-bit signed",
-    "note": "Abdominal CT (512×512, signed Hounsfield units)",
+    "note": "Chest CT (512×512, signed)",
     "bytes": 185182
   },
   {

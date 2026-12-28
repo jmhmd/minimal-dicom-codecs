@@ -47,12 +47,13 @@ For long clips `ingest(file, { save: (frame, index) => … })` hands over each f
 [FORMATS.md](../FORMATS.md) says what each format becomes and what stays as it is.
 
 - **The image data decides,** not what the header says about it. Where the two contradict each other so much that one must be wrong, the image is refused.
-- **HTJ2K** has no loss, one tile, the smallest size first and all lengths in its header, and the number of bits that the pixels need. Lossy JPEG 2000 is
+- **HTJ2K** has no loss, one tile, the lowest resolution first and all lengths in its header, and the number of bits that the pixels need. Lossy JPEG 2000 is
   recoded without going through pixels, so nothing more gets lost.
-- **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they have smaller sizes as
-  images of their own.
-- **Every result is checked.** Our decoder has to give exactly the pixels that were there, at the right size, and all smaller sizes from fewer bytes. (Recoded
-  lossy JPEG 2000 may be off by 1, from rounding.) From JPEG XL the JPEG file has to come back byte for byte. If one frame fails, the whole image is refused.
+- **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they store their
+  lower resolutions as separate images.
+- **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only recoded lossy JPEG 2000 may be off by 1, from rounding. From JPEG XL
+  the JPEG file has to come back byte for byte. Its pixels are not compared, because JPEG decoders round differently. Our decoder has to take both at the right
+  size, and all subresolutions from fewer bytes. If one frame fails, the whole image is refused.
   [One thing](#the-codecs) cannot be checked.
 - **Mistakes of other software** that would otherwise spoil images without a word are put right: a wrong number of parts in JPEG 2000, needless bits in old JPEG
   files without loss, colours that a JPEG file does not name, and [more](src/images.mjs).

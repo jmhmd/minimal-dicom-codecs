@@ -75,5 +75,5 @@ say("cost", `That makes them ${range(pictures.map((p) => 100 * (p.bytes.steps / 
   range(pictures.map((p) => 100 * (time(p, "blood", "steps") / time(p, "blood", "plain") - 1)), whole)}% longer at full size than plain ones.`);
 say("saving", `The files are ${range(pictures.map((p) => 100 * (1 - p.bytes.steps / p.bytes.jpeg)), whole)}% smaller than the JPEG, which can be had back byte for byte, and take ${
   range(pictures.map((p) => time(p, "blood", "steps") / time(p, "chrome", "jpeg")), (v) => v.toFixed(1))} times as long to decode as Chrome takes for the JPEG.`);
-say("smaller", `It is also ${range(pictures.flatMap((p) => [1, 2, 3].map((r) => time(p, "blood", "steps", r) / time(p, "blood", "same", r))), whole)} times as fast at the smaller sizes.`);
+say("smaller", `It is also ${range(pictures.flatMap((p) => [1, 2, 3].map((r) => time(p, "blood", "steps", r) / time(p, "blood", "same", r))), whole)} times as fast for subresolutions.`);
 say("measured", `Measured ${date} UTC`);

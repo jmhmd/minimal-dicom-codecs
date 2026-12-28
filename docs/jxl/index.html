@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>JPEG XL decoder in Blood</title>
+  <title>JPEG XL decoder · minimal-dicom-codecs</title>
   <meta name="description" content="A small, fast WebAssembly decoder for JPEG files packed as JPEG XL: speed, memory and size next to libjxl, jxl-rs, HTJ2K and others.">
   <link rel="stylesheet" href="../style.css">
   <style>
@@ -22,7 +22,7 @@
   <header class="site-head">
     <div class="wrap head-row">
       <div>
-        <h1>JPEG XL decoder</h1>
+        <h1><a href="../">minimal-dicom-codecs</a>JPEG XL decoder</h1>
         <p class="tagline">
           For JPEG files that were packed as JPEG XL without loss. Written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>:
           WebAssembly SIMD, one thread, no imports, no unsafe code. An experiment to see how fast this can get.
@@ -30,10 +30,10 @@
       </div>
       <nav class="nav" aria-label="Sections">
         <a href="#benchmarks">Benchmarks</a>
-        <a href="#parts">Smaller sizes</a>
+        <a href="#parts">Subresolutions</a>
         <a href="#trade-offs">Trade-offs</a>
-        <a href="../">HTJ2K decoder</a>
-        <a href="https://github.com/jmhmd/htj2k-blood/tree/main/jxl" target="_blank" rel="noopener">GitHub</a>
+        <a href="../htj2k/">HTJ2K decoder</a>
+        <a href="https://github.com/jmhmd/minimal-dicom-codecs/tree/main/jxl" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
@@ -63,21 +63,21 @@
           seems to use several threads for large pictures. Cornerstone and jSquash publish libjxl as npm packages, jSquash without SIMD. jxl-rs and jxl-oxide were compiled from
           source, because their packages only return PNG files. jxl-oxide spends about 15 ms on every picture before it starts. HTJ2K of equal size has lost some quality.
           <span id="native"></span> No phone was measured. All numbers:
-          <a href="https://github.com/jmhmd/htj2k-blood/blob/main/jxl/BENCHMARKS.md" target="_blank" rel="noopener">BENCHMARKS.md</a>.
+          <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/jxl/BENCHMARKS.md" target="_blank" rel="noopener">BENCHMARKS.md</a>.
         </p>
       </div>
     </section>
 
     <section id="parts" class="section border-top">
       <div class="wrap">
-        <h2>Smaller sizes from the beginning of a file</h2>
+        <h2>Subresolutions from the beginning of a file</h2>
         <p class="lead">
-          As with HTJ2K, a viewer can load the first bytes and show a smaller picture, with exactly the pixels that the whole file would give. JPEG XL files have to be
+          As with HTJ2K, a viewer can load the first bytes and show the image at a lower resolution, with exactly the pixels that the whole file would give. JPEG XL files have to be
           progressive for this, made with <code>--progressive_ac</code>. <span id="cost"></span>
         </p>
         <div class="table-wrap" data-table="parts"></div>
         <p class="footnote">
-          The same tiles of 512 × 512. Plain files of up to 256 × 256 pixels need all their bytes even for an eighth. libjxl has no smaller sizes for these files.
+          The same tiles of 512 × 512. Plain files of up to 256 × 256 pixels need all their bytes even for an eighth. libjxl has no subresolutions for these files.
         </p>
       </div>
     </section>
@@ -109,8 +109,8 @@
           <h3>Which format for what</h3>
           <ul class="plain-list">
             <li><strong>JPEG XL</strong> for images that arrive as JPEG, such as ultrasound and most pathology slides. <span id="saving"></span></li>
-            <li><strong><a href="../">HTJ2K</a></strong> for everything else: images without loss, or with more than 8 bits. <span id="smaller"></span></li>
-            <li><a href="https://github.com/jmhmd/htj2k-blood/blob/main/FORMATS.md" target="_blank" rel="noopener">What each DICOM image format can be converted to</a>, and what has to stay as it is.</li>
+            <li><strong><a href="../htj2k/">HTJ2K</a></strong> for everything else: images without loss, or with more than 8 bits. <span id="smaller"></span></li>
+            <li><a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md" target="_blank" rel="noopener">What each DICOM image format can be converted to</a>, and what has to stay as it is.</li>
           </ul>
 
           <h3>Use</h3>
@@ -132,7 +132,7 @@ const { width, height, pixels } =
 
   <footer class="footer">
     <div class="wrap footer-row">
-      <span><a href="https://github.com/jmhmd/htj2k-blood" target="_blank" rel="noopener">github.com/jmhmd/htj2k-blood</a></span>
+      <span><a href="https://github.com/jmhmd/minimal-dicom-codecs" target="_blank" rel="noopener">github.com/jmhmd/minimal-dicom-codecs</a></span>
       <span class="muted" id="measured"></span>
     </div>
   </footer>

@@ -58,6 +58,8 @@ code {
   font-weight: 700;
   letter-spacing: -0.02em;
 }
+.site-head h1 a { font-weight: 400; color: var(--ink-3); }
+.site-head h1 a::after { content: " / "; white-space: pre; }
 .tagline {
   margin: 4px 0 0;
   color: var(--ink-2);

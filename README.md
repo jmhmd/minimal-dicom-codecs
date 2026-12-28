@@ -1,27 +1,70 @@
-# Medical image decoders in Blood
+# minimal-dicom-codecs
 
-Two small, fast decoders for browsers and native programs, written in [Blood](https://github.com/anomalyco/blood) without unsafe code: baseline WebAssembly
-SIMD, one thread, no imports. Both give a smaller picture from just the beginning of a file. The files for them come from [`ingest()`](ingest/README.md), which
-converts DICOM images with the usual encoders and checks every result.
+A research project on showing DICOM images in browsers with as few features as possible. Images are converted to one of two formats when they arrive, HTJ2K or
+JPEG XL, and the decoders read little else. The question is how small and fast they can get that way.
 
-| | [HTJ2K](htj2k/README.md) | [JPEG XL](jxl/README.md) |
+Pages: [summary](https://jmhmd.github.io/minimal-dicom-codecs/), [HTJ2K decoder with a demo](https://jmhmd.github.io/minimal-dicom-codecs/htj2k/), [JPEG XL decoder](https://jmhmd.github.io/minimal-dicom-codecs/jxl/).
+
+## Goals
+
+1. Decoders that are small, fast and need little memory in WebAssembly, on one thread. Native speed comes second.
+2. Lower-resolution images (subresolutions) from the first part of a file, without storing previews.
+3. Conversion without added loss, and a check of every image.
+4. Fixed encoder settings, so that every file suits the decoders.
+5. Standard files that other software can read.
+6. Decoders without unsafe code.
+
+Not goals: reading all of either standard, writing encoders, video, a viewer or an image server.
+
+## Limits
+
+- The decoders read only a part of each standard: [HTJ2K](htj2k/README.md#what-it-accepts), [JPEG XL](jxl/README.md#what-it-accepts).
+- Speed and memory were measured on one computer, an Apple M2, and on no phone.
+- Tested with public images. Not validated for clinical use.
+- Not every file gets smaller: JPEG 2000 and lossless JPEG-LS grow by 2 to 13%.
+
+## Parts
+
+- [`ingest()`](ingest/README.md) converts DICOM images, in browsers and with Node. It is JavaScript around existing encoders such as OpenJPH and libjxl. It
+  compares each result with the original, and returns the frames with their new header or a complete DICOM file.
+- [HTJ2K decoder](htj2k/README.md) for everything that does not arrive as 8-bit JPEG.
+- [JPEG XL decoder](jxl/README.md) for JPEG files that were packed as JPEG XL. It reads no other JPEG XL files.
+- Research notes on [loading stacks of 1,000 images](DELIVERY-RESEARCH.md), with [prototypes](bench/delivery/README.md), and on [formats for pathology
+  slides](PATHOLOGY-RESEARCH.md), with [tests](bench/pathology/README.md).
+
+Both decoders are written in [Blood](https://github.com/anomalyco/blood) and run as WebAssembly or native code.
+
+## What each image becomes
+
+| Arrives as | Stored as | What is kept |
 |---|---|---|
-| For | images without loss: radiology, fluorescence, slides that came as JPEG 2000; lossy ones too | JPEG files, packed without loss: ultrasound, most slides |
-| Reads | up to 4 components and 16 bits, or grey and 32 bits without loss | JPEG XL files made from JPEG files, and no others |
-| Smaller sizes | as many as the file has | 1:2, 1:4, 1:8 |
-| Module and host, with gzip | 30 KB | 37 KB |
-| In WebAssembly | 3.6 to 4.5 times as fast as OpenJPH without loss, 2.6 to 3.1 times with | 2.3 to 2.8 times as fast as libjxl |
-| Benchmarks | [htj2k/BENCHMARKS.md](htj2k/BENCHMARKS.md) | [jxl/BENCHMARKS.md](jxl/BENCHMARKS.md) |
+| CT, MR, X-ray and most other images, uncompressed or in an older format | HTJ2K | the pixels; those of lossy JPEG 2000 to within 1, from rounding |
+| JPEG files with 8 bits, such as ultrasound and most pathology slides | JPEG XL | the JPEG file, byte for byte |
+| Video, masks, floating-point numbers, damaged files | not converted | the original |
 
-**Why two:** for files of the same size JPEG XL takes up to 1.5 times as long to decode as HTJ2K, and 2 to 13 times if only a picture of 1:2, 1:4 or 1:8 is
-wanted. Images without loss would take much longer. But it packs JPEG files 8 to 28% smaller without changing them, while HTJ2K without loss would make them
-3 to 5 times as large.
-[More on that](jxl/README.md#one-format-or-two).
+[FORMATS.md](FORMATS.md) has the whole list, with the reasons.
 
-**Which for what:** [FORMATS.md](FORMATS.md) lists what each DICOM image format becomes, and what stays as it came.
+## Findings so far
 
-**Demo** of the HTJ2K decoder: [jmhmd.github.io/htj2k-blood](https://jmhmd.github.io/htj2k-blood/). **Summary** of the JPEG XL decoder next to others:
-[jmhmd.github.io/htj2k-blood/jxl](https://jmhmd.github.io/htj2k-blood/jxl/). Both come from `docs/`.
+| In WebAssembly | HTJ2K decoder | JPEG XL decoder |
+|---|---|---|
+| Download, with brotli | 27 KB; nd-image-codecs: 34 KB, OpenJPH: 41 KB | 31 KB; libjxl: 241 KB |
+| Time to decode | OpenJPH takes 4.1 times as long without loss, 2.8 times with loss | libjxl takes 2.4 to 2.8 times as long |
+| Next fastest decoder | j2k takes 2.4 times as long without loss, OpenHTJ2K 1.8 times with loss | Chrome's own takes 1.3 to 2.5 times as long up to 640 × 480. At 2268 × 1512 it is faster, apparently with several threads |
+| Memory | 1.1 MB for a mammogram; OpenJPH: 28 MB | 1.4 MB for a tile of 512 × 512; libjxl: 3.9 MB |
+| All numbers | [htj2k/BENCHMARKS.md](htj2k/BENCHMARKS.md) | [jxl/BENCHMARKS.md](jxl/BENCHMARKS.md) |
+
+For OpenJPH and libjxl each number is the best of several builds.
+
+- The HTJ2K decoder takes in the file and hands out the image in pieces, so neither is in the 1.1 MB. For this mammogram they need another 40 MB in JavaScript.
+  Most other decoders hold both in WebAssembly memory.
+- One format is not enough. JPEG XL makes JPEG files 8 to 28% smaller, while HTJ2K without loss would make them 3 to 5 times as large. Decoding takes 1.3 to
+  1.5 times as long as Chrome needs for the JPEG file. At the same file size HTJ2K decodes up to 1.5 times as fast as JPEG XL at full resolution, and 2 to 13
+  times as fast for subresolutions. [More on that](jxl/README.md#one-format-or-two).
+- The speed comes from the design, not from the language. A C++ copy of the first block decoder was 3 to 6% faster than the one in Blood. Blood is used for its
+  memory safety.
+- Of 251 random files from the public Imaging Data Commons, 232 could be converted, to 46% of their size. The others were masks, held floating-point numbers or
+  had no image.
 
 ## What is where
 
@@ -33,9 +76,4 @@ wanted. Images without loss would take much longer. But it packs JPEG files 8 to
   under "Running it" in each README: [HTJ2K](htj2k/README.md#running-it), [JPEG XL](jxl/README.md#running-it). `scripts/build-ingest.sh` builds `ingest/`, and
   `scripts/test.sh ingest` checks it.
 - `bench/`: comparisons with other decoders. Those for JPEG XL are in `bench/jxl/`.
-- `docs/`: the two pages.
-
-## Research notes
-
-- [DELIVERY-RESEARCH.md](DELIVERY-RESEARCH.md): how to show stacks of 1,000 HTJ2K images faster, with [prototypes](bench/delivery/README.md).
-- [PATHOLOGY-RESEARCH.md](PATHOLOGY-RESEARCH.md): which formats suit an archive of pathology slides, with [tests](bench/pathology/README.md).
+- `docs/`: the pages. `node scripts/build-demo.mjs` brings them up to date after a build or a benchmark.

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HTJ2K decoder · minimal-dicom-codecs</title>
+  <meta name="description" content="An HTJ2K (ITU-T T.814) frame decoder in Blood for WebAssembly and native ARM64.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="site-head">
+    <div class="wrap head-row">
+      <div>
+        <h1><a href="../">minimal-dicom-codecs</a>HTJ2K decoder</h1>
+        <p class="tagline">
+          An HTJ2K (ITU-T T.814) decoder written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>.
+          Baseline WebAssembly SIMD, one thread, no imports, no allocator, no unsafe code. 27&nbsp;KB brotli.
+        </p>
+      </div>
+      <nav class="nav" aria-label="Sections">
+        <a href="#demo">Demo</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#notes">Notes</a>
+        <a href="../jxl/">JPEG XL decoder</a>
+        <a href="https://github.com/jmhmd/minimal-dicom-codecs" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="demo" class="section">
+      <div class="wrap">
+        <div class="toolbar">
+          <div class="sample-list" id="sample-list" role="tablist" aria-label="Sample files"></div>
+          <div class="toolbar-right">
+            <span class="status mono" id="wasm-status">Loading wasm...</span>
+            <label class="file-btn" for="file-input">
+              Open file
+              <input id="file-input" type="file" accept=".j2c,.j2k,.jhc,.jph,.jp2,.dcm,application/octet-stream" hidden>
+            </label>
+          </div>
+        </div>
+
+        <div id="error-banner" class="error-banner" hidden role="alert"></div>
+
+        <div class="viewer-grid" id="drop-zone">
+          <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+            <div class="drop-box">Drop .j2c, .j2k, .jph, or encapsulated .dcm file</div>
+          </div>
+
+          <div class="stage-col">
+            <div class="viewport">
+              <div class="hud top">
+                <div class="hud-group">
+                  <span class="hud-name" id="hud-name">-</span>
+                  <span class="hud-meta mono" id="hud-res">-</span>
+                  <span class="hud-meta mono" id="hud-prefix">-</span>
+                </div>
+                <span class="hud-time mono" id="hud-time">-</span>
+              </div>
+
+              <div class="canvas-stage" id="canvas-stage">
+                <canvas id="main-canvas"></canvas>
+              </div>
+
+              <div class="hud bottom">
+                <span class="hud-pixel mono" id="hud-pixel">Move pointer over image to read samples</span>
+                <div class="hud-actions">
+                  <button type="button" class="ctrl active" id="btn-fit">Fit</button>
+                  <button type="button" class="ctrl" id="btn-native">1:1</button>
+                  <button type="button" class="ctrl" id="btn-wl-auto">Auto W/L</button>
+                  <button type="button" class="ctrl" id="btn-wl-full">Full</button>
+                  <button type="button" class="ctrl" id="btn-invert">Invert</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="wl-bar" id="wl-bar">
+              <label class="wl-field">
+                <span>Window <strong class="mono" id="wl-window-val">-</strong></span>
+                <input id="wl-window" type="range" min="1" max="4096" value="1000">
+              </label>
+              <label class="wl-field">
+                <span>Level <strong class="mono" id="wl-level-val">-</strong></span>
+                <input id="wl-level" type="range" min="-2048" max="4096" value="0">
+              </label>
+              <span class="wl-hint">Drag on image for W/L, or drop any file here.</span>
+            </div>
+          </div>
+
+          <aside class="side-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Subresolutions</h2>
+                <span class="muted mono">decoded from prefix</span>
+              </div>
+              <div class="res-ladder" id="res-ladder"></div>
+
+              <div class="actions">
+                <button type="button" class="btn primary" id="btn-progressive">Play progressive</button>
+                <button type="button" class="btn" id="btn-bench">Time 30 runs</button>
+              </div>
+
+              <div class="prog-wrap" id="prog-wrap" hidden>
+                <div class="prog-meta">
+                  <span id="prog-label">Loading...</span>
+                  <span class="mono" id="prog-bytes">0 KB</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill" id="prog-fill"></div></div>
+              </div>
+
+              <div class="bench-result" id="live-bench-box" hidden></div>
+            </div>
+
+            <div class="panel">
+              <h2>Frame</h2>
+              <dl class="meta-grid" id="meta-grid"></dl>
+            </div>
+          </aside>
+        </div>
+
+        <div class="strip-wrap">
+          <div class="panel-head">
+            <h2>All levels</h2>
+            <span class="muted mono" id="strip-summary"></span>
+          </div>
+          <div class="subres-strip" id="subres-strip"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section border-top">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Benchmarks</h2>
+            <p class="muted" id="bench-subtitle">Single-threaded on Apple M2. Lower is better.</p>
+          </div>
+          <div class="tabs" id="bench-tabs" role="tablist" aria-label="Benchmark views">
+            <button type="button" class="tab active" data-tab="wasm" role="tab" aria-selected="true">WebAssembly</button>
+            <button type="button" class="tab" data-tab="memory" role="tab" aria-selected="false">Memory</button>
+            <button type="button" class="tab" data-tab="native" role="tab" aria-selected="false">Native</button>
+            <button type="button" class="tab" data-tab="frames" role="tab" aria-selected="false">Per frame</button>
+          </div>
+        </div>
+
+        <div id="bench-content"></div>
+
+        <p class="footnote">
+          Measured single-threaded on an Apple M2 (Node 26.8.2, macOS 27.2). Multiples are geometric means relative to this decoder (1.00x; 2.00x is twice as slow or twice as much memory).
+          All decoders produced identical lossless pixels and lossy pixels within 1. OpenJPH lacks ARM NEON vector code natively, so x86 order differs.
+          Kakadu was not run because its March 2026 license excludes AI-assisted tools; <code>bench/kakadu.mjs</code> tests it locally.
+          Full numbers: <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/htj2k/BENCHMARKS.md" target="_blank" rel="noopener">BENCHMARKS.md</a>.
+        </p>
+      </div>
+    </section>
+
+    <section id="notes" class="section border-top">
+      <div class="wrap notes-layout">
+        <div>
+          <h2>Why build this</h2>
+          <p>
+            Most WebAssembly HTJ2K decoders keep the whole coded stream and the whole output image in Wasm linear memory
+            (55 to 177&nbsp;MB on a mammogram or 4K frame) and drop to 32-bit block paths whenever a 16-bit header allows more than 14 bits, even though almost no rows need them.
+            This decoder was built to stay small over the wire (27&nbsp;KB brotli), keep memory bounded by image width rather than height, and decode quickly on both desktop browsers and phones without unsafe code.
+          </p>
+
+          <h3>Design choices</h3>
+          <ul class="plain-list">
+            <li><strong>Streaming memory:</strong> packet headers are indexed once, then rows are pulled on demand through 4-row (5/3) or 6-row (9/7) ring buffers and a 256&nbsp;KB stream window. Scratch starts at 16 bits and widens mid-frame only if needed.</li>
+            <li><strong>Block throughput:</strong> bit-stuffing is stripped 16 bytes at a time into flat buffers, MEL runs are queued ahead, and four width-matched blocks are VLC-decoded side by side to hide lookup latency.</li>
+            <li><strong>Narrow SIMD and fused passes:</strong> each quad row picks 8-bit or 16-bit SIMD lanes from its actual exponents. Wavelet lifting steps run in one horizontal and one vertical sweep, skipping zero bands and packing pixels into 64&nbsp;KB output stripes.</li>
+            <li><strong>Checked safety:</strong> written in Blood with zero <code>unsafe</code> blocks. <code>blood profile --prove</code> verifies that per-row preconditions eliminate every in-loop bounds check across all 32 hot kernels.</li>
+          </ul>
+
+          <h3>Use cases</h3>
+          <ul class="plain-list">
+            <li><strong>Radiology web viewers:</strong> CT, MR, X-ray, and 3064x4774 mammograms at full 12/16-bit precision for Window/Level without exhausting browser worker memory.</li>
+            <li><strong>Progressive loading:</strong> <code>breakpoints()</code> reports the exact leading bytes needed for each resolution on RPCL/TLM streams, painting a 1/4-size preview from 6 to 12% of a lossless file while the rest arrives.</li>
+            <li><strong>16-bit fluorescence and J2K pathology:</strong> lossless 16-bit tiles decode 5 to 38x faster than lossless JPEG XL in Wasm, and lossless JPEG 2000 to HTJ2K transcoding speeds up tile viewing ~4x.</li>
+            <li><strong>Mobile, edge, and native:</strong> 27&nbsp;KB brotli loads in 0.4&nbsp;ms with zero Wasm imports or allocator, and the same source builds natively as <code>libhtj2k_blood.a</code>.</li>
+          </ul>
+        </div>
+
+        <div class="notes-side">
+          <h3>Scope</h3>
+          <p class="small">
+            <strong>Accepts:</strong> single tile at 0,0; one quality layer; HT blocks only; up to 4 components of equal depth (up to 16 bits, signed or unsigned); 4:2:2, 4:4:0, and 4:2:0 subsampling; lossless grayscale up to 32 bits, such as radiation dose maps; 5/3 and 9/7 wavelets; RCT and ICT; precincts of any size; LRCP, RLCP, RPCL (and single-precinct PCRL/CPRL).
+          </p>
+          <p class="small">
+            <strong>Refuses as unsupported:</strong> multiple tiles or layers, other subsampling, some images whose values need more than 25 bits, per-component coding styles, ROI, packed packet headers, legacy J2K blocks, and Part-2 transforms. Decoder only.
+          </p>
+          <p class="small">
+            <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md" target="_blank" rel="noopener">What each DICOM image format can be converted to</a>, and what has to stay as it is.
+          </p>
+
+          <h3>API</h3>
+          <pre><code>import { createDecoder } from "./htj2k.mjs";
+
+const dec = await createDecoder(fetch("htj2k.wasm"));
+const needed = dec.breakpoints(prefix);
+const reduce = needed.findIndex((n) =&gt; n &lt;= prefix.length);
+
+const { width, height, bits, signed, pixels } =
+  dec.decode(prefix, { reduce: Math.max(0, reduce) });
+
+// Or stream 64 KB pixel stripes without holding a full image:
+dec.decodeRows(bytes, (rows, y, info) =&gt; { /* ... */ });</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-row">
+      <span>
+        <a href="https://github.com/jmhmd/minimal-dicom-codecs" target="_blank" rel="noopener">github.com/jmhmd/minimal-dicom-codecs</a> ·
+        <a href="NOTICE">NOTICE</a> (tables derive from OpenJPH, BSD-2-Clause)
+      </span>
+      <span class="muted">Sample images: DICOM WG-04 via openjphjs (MIT)</span>
+    </div>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

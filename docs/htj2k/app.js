@@ -476,7 +476,7 @@ function runLiveBenchmark() {
 
 // Benchmarks
 const DECODER_META = {
-  blood: { name: "htj2k-blood", short: "htj2k-blood", lang: "Blood", ours: true },
+  blood: { name: "This decoder", short: "This decoder", lang: "Blood", ours: true },
   openjph: { name: "OpenJPH 0.33.0 (SIMD)", short: "OpenJPH", lang: "C++" },
   "openjph-own": { name: "OpenJPH 0.33.0 (repo)", short: "OpenJPH repo", lang: "C++" },
   cornerstone: { name: "OpenJPH (Cornerstone npm)", short: "Cornerstone", lang: "C++" },
