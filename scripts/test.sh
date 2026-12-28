@@ -1,6 +1,6 @@
 #!/bin/sh
 # Every check. Run scripts/build.sh first.
-#   test.sh [htj2k|jxl]    in about 75 seconds and 65, default one after the other
+#   test.sh [htj2k|jxl]    in about 90 seconds and 65, default one after the other
 # For both:
 #   safety     nothing in a decoder switches Blood's checks off
 #   check      types

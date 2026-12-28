@@ -146,8 +146,8 @@ numbers for Kakadu in a browser were found.
 
 | Whole-frame module | bytes | gzip -9 | brotli |
 |---|--:|--:|--:|
-| this, `build/dist/htj2k.wasm` | 53,856 | 26,599 | 23,672 |
-| OpenJPH SIMD, compiled here for speed, with a one-function wrapper (`bench/ref/ojph_frame.cpp`) | 205,937 | 67,358 | 55,530 |
+| this, `build/dist/htj2k.wasm` | 55,099 | 27,167 | 24,241 |
+| OpenJPH SIMD, compiled here for speed, with a one-function wrapper (`bench/ref/ojph_frame.cpp`) | 208,760 | 68,485 | 56,522 |
 | OpenJPH SIMD, the module in its repository | 121,249 | 41,734 | 35,155 |
 
 The host, `web/htj2k.mjs`, adds 3 KB gzipped, not minified. OpenJPH's own module needs 6 KB of JavaScript.
@@ -164,8 +164,8 @@ const { width, height, components, bits, signed, pixels } = decoder.decode(bytes
 ```
 
 - `decode(bytes, { reduce, rgb, target })` returns the pixels in a new typed array, or in `target`, a buffer or typed array of yours with enough room.
-  `decode(bytes, target)` will do, too. Components are interleaved, as 8-bit integers for up to 8 bits per sample and 16-bit ones above. `reduce` halves
-  width and height that many times, rounded up. A frame allows as many as its `levels`; more give the smallest size.
+  `decode(bytes, target)` will do, too. Components are interleaved, as 8-bit integers for up to 8 bits per sample, 16-bit ones for up to 16, and
+  32-bit ones above. `reduce` halves width and height that many times, rounded up. A frame allows as many as its `levels`; more give the smallest size.
   Samples come as they are stored: YCbCr stays YCbCr, with colour of half the width or height repeated to the full size (`subsampled` tells).
   `rgb: true` turns it into RGB in the same pass (0.15 ms more for 640x480 on an M2). It changes nothing for frames whose own colour transform already gives RGB,
   and for those without three components.
@@ -244,6 +244,11 @@ precinct per resolution; up to 65,535 samples wide and high, and 2^27 in all. An
 other subsampling, per-component coding styles, regions of interest, changes of the order, packed packet headers, HT blocks mixed with older ones, and
 the transforms of Part 2.
 
+Grey frames without loss may have up to 32 bits, as maps of radiation dose do. What counts is how large the values are. Those of up to 25 bits always
+decode, unless code blocks are 1,024 samples wide, and the 24 real dose maps tested needed at most 22. Beyond that a frame is refused as unsupported if
+32-bit numbers might not be enough on the way: some frames from 26 bits on, nearly all above 30. Unsigned values from 2^31 on, which OpenJPH's encoder
+writes as negative ones, only come out right at full size.
+
 Lossless output is exact. Lossy output may differ from OpenJPH's by 1, because the two round differently in 32-bit floats.
 In the checked files at most 3.9% of the samples differ, and over 2,000 random frames the squared error against the originals came out
 within 0.03% of OpenJPH's. The native build can differ from the module by 1 as well, since it multiplies and adds with a single rounding.
@@ -296,6 +301,7 @@ Frames:
 8. Keeps samples in 16 bits as long as that is certain to be enough: from the largest coefficient seen so far in each band it knows how
    large any sum can get. To bring 16-bit images within reach it subtracts the middle of the smallest resolution's range, which 5/3 passes
    through exactly. When 16 bits are not certain to be enough, it asks for more memory and widens everything there, in the middle of a frame if need be.
+   Frames of more than 16 bits use 32 from the start, and are refused if the same bounds say that these might not be enough.
 9. Does both steps of 5/3 in one sweep, or all four of 9/7, along rows and down columns, so each sample is loaded once for each. Where the blocks of a
    band have nothing but zeros in a row, it skips the band.
 10. Gives colour of half the size levels of its own, and repeats its samples only in the rows that it hands out. So it costs about as much as its own samples do.
@@ -339,33 +345,35 @@ on the Mac: there an earlier version of this decoder took 0.61 and 0.74 ms for C
 ## Known weak spots
 
 - Lossy frames gain less than lossless ones, because less of their time goes to block decoding.
-- Rows with exponents above 15 use scalar code, so 16-bit noise gains little. The refinement passes were not tuned.
+- Rows with exponents above 15 use scalar code, so 16-bit noise gains little, and more than 16 bits gain less than others: real dose maps take 0.40 of the
+  time that OpenJPH needs. The refinement passes were not tuned.
 - Measured and tuned on one arm64 machine. No x86 and no phone. OpenJPH has vector code for x86 but not for ARM, so natively it would do better there.
 - OpenJPH's encoder declares no bit-planes at all for 1-bit images coded without a wavelet. This decoder calls such a frame damaged;
   OpenJPH decodes it.
 
 ## Checks
 
-`scripts/test.sh htj2k` runs them all, in about 80 seconds. `TIMES=1` shows how long each takes.
+`scripts/test.sh htj2k` runs them all, in about 90 seconds. `TIMES=1` shows how long each takes.
 
-- Whole frames, with the module that ships, in V8 and in Safari's engine: 169 match OpenJPH, 36 of them also compared with the image they were
-  made from. The module refuses 297 files as unsupported, most of them conformance files. It agrees with OpenJPH that 15 are damaged, and
+- Whole frames, with the module that ships, in V8 and in Safari's engine: 178 match OpenJPH, 36 of them also compared with the image they were
+  made from. The module refuses 287 files as unsupported, most of them conformance files. It agrees with OpenJPH that 16 are damaged, and
   refuses one more that OpenJPH accepts (a comment marker with an impossible length). One that OpenJPH fails on is decoded, but
   nothing confirms its pixels.
-- Each of these frames is also decoded at every smaller size, 638 in all, from the whole frame and from just the bytes that `breakpoints` names, and
+- Each of these frames is also decoded at every smaller size, 661 in all, from the whole frame and from just the bytes that `breakpoints` names, and
   compared with OpenJPH. One byte less must be refused as incomplete. At one more size, the 32nd halving, OpenJPH fails.
 - Every frame is decoded three times: with both functions of the host, and in a single call with memory of exactly the promised size, full of rubbish.
   Nothing may be written behind it, and the stack must stay below half of its 32 KB (4.8 KB is the most seen).
 - The native library has to agree with OpenJPH on the same frames, at every size.
-- `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, one in eight with subsampled colour, has OpenJPH code them, and compares, natively too.
+- `scripts/fuzz-frames.mjs` draws images, coding options and formats at random, one in eight with subsampled colour and one in sixteen with more than 16 bits,
+  has OpenJPH code them, and compares, natively too.
   RGB is checked against the formula, and against frames with a transform of their own. Half of each run is new. Lossless
   frames must give back the original; lossy ones may differ from OpenJPH's by 1, with the same squared error overall. Smaller sizes of lossless frames
   must equal what the forward transform leaves of the original, which the script works out by itself.
 - The [public test suites](#public-test-suites), if `scripts/fetch-suites.sh` has got them.
 - Code blocks: every one must match OpenJPH's scalar decoder, natively and in wasm.
-- Blood's own tests: blocks in random groups, damaged and cut-off frames and blocks, impossible headers, rows handed out in random
+- Blood's own tests: blocks in random groups, damaged and cut-off frames and blocks, impossible headers, frames with too large samples, rows handed out in random
   portions, frames read through windows of a few bytes, 16-bit samples against 32-bit ones, and both wavelets against their definitions.
-- `scripts/mutants.py` plants 192 bugs and expects each to be caught.
+- `scripts/mutants.py` plants 219 bugs and expects each to be caught.
 - `scripts/check-host.mjs` tests `web/htj2k.mjs`: every kind of input and output, every size, how much of a frame is copied for it, frames that are never in
   memory whole, tile-part lengths in all their forms, and what is left after errors.
 - `scripts/check-safety.sh` rejects `std.Unsafe` and similar escape hatches, and `scripts/check-proofs.sh` bounds checks in the innermost loops.

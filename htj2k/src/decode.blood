@@ -69,7 +69,9 @@ priv struct ColdLane {
     failed: u32
     wide: u32
     nz_rows: u32
-    spare: [u32; 3]
+    /// 1 if samples may have up to 32 bits.
+    deep: u32
+    spare: [u32; 2]
 }
 
 @repr(C)
@@ -660,6 +662,40 @@ priv fn magsgn_row32(mut c: ColdLane, qw: u64, quads: [u8; 2112], by: u32, less:
     c.mag = pos - 1
 }
 
+/// For samples that may have 32 bits, whose codes take up to 33.
+@inline(never) @overflow(wrap)
+priv fn magsgn_deep(mut c: ColdLane, qw: u64, quads: [u8; 2112], by: u32, less: u32, stride: u64, mut out: [u32]) {
+    c.below16[(16 + 2 * qw) & 2047] = 0
+    let pos = c.mag + 1
+    for i in 0u64..(qw & 1023) {
+        let q = std.bytes.load_u32_le(quads, (i * 4) & 2047)
+        pos = std.num.min(pos, c.mag_end * 8)
+        for n in 0u32..4 {
+            let (raw, val) = (0u64, 0u32)
+            if ((q >> (12 + n)) & 1) != 0 {
+                let bits = (q >> 24) - ((q >> (20 + n)) & 1)
+                let w = std.bytes.load_u64_le(c.fwd, (pos >> 3) & (FLAT - 1)) >> (pos & 7)
+                pos += bits.to_u64()
+                raw = (w & ((1u64 << bits) - 1)) | (((q >> (16 + n)) & 1).to_u64() << bits)
+                val = ((((raw | 1) + 2) << by) >> less).to_u32()
+                if (raw & 1) != 0 { val = 0 - val }
+                // Small unsigned samples lie around -2^31 if there are 32 bits, or -2^30. No others beyond 2^30 stay unambiguous in 32 bits.
+                if (raw >> 31) != 0 && ((raw & 1) == 0 || (raw >> 30) > 4) { c.failed = 4 }
+            }
+            let x = 2 * i + (n >> 1).to_u64()
+            out[(n & 1).to_u64() * stride + x] = val
+            if (n & 1) != 0 { c.below16[(16 + x) & 2047] = (63 - (raw | 2).leading_zeros()).to_u8() }
+        }
+    }
+    c.mag = pos - 1
+}
+
+/// Exponents above 15. With this choice in `finish_row` every frame takes 0.5% longer in WebAssembly, and in `magsgn_row32` noisy ones 1.7%.
+@inline(never)
+priv fn magsgn_large(mut c: ColdLane, qw: u64, quads: [u8; 2112], by: u32, less: u32, stride: u64, mut out: [u32]) {
+    if c.deep != 0 { magsgn_deep(mut c, qw, quads, by, less, stride, mut out) } else { magsgn_row32(mut c, qw, quads, by, less, stride, mut out) }
+}
+
 @inline(never) @overflow(wrap)
 priv fn record_sigma(mut c: ColdLane, qw: u64, quads: [u8; 2112], row: u64) {
     let stride = ((c.width + 3) >> 2) + 1
@@ -685,7 +721,7 @@ priv fn begin(mut h: HotLane, mut c: ColdLane, k: [u8; 176], coded: [u8], room: 
     if c.down > 31 { fail .BadParams }
     if c.len2 == 0 || c.missing_msbs == 29 { c.passes = 1 }
     if c.narrow != 0 {
-        if ((c.to | stride) & 1) != 0 { fail .BadParams }
+        if ((c.to | stride) & 1) != 0 || c.deep != 0 { fail .BadParams }
         // The refinement passes work on 32-bit samples.
         if c.passes > 1 { fail .Wide }
     }
@@ -718,7 +754,8 @@ priv fn begin(mut h: HotLane, mut c: ColdLane, k: [u8; 176], coded: [u8], room: 
     // Exponents beyond `most` contradict the header. Beyond `fits`, samples are too large for 16 bits, or for the 16-bit lanes.
     let most = c.missing_msbs + 2
     let fits = if narrow == 0 { most } else if less > 1 || by > 14 { 0 } else { std.num.min(15, 14 + less - by) }
-    c.limit = std.num.min(most, fits).to_u32()
+    // A row of 1,024 samples of 33 bits does not fit into the buffer.
+    c.limit = if c.deep != 0 && c.passes == 1 && c.missing_msbs == 29 && w <= 512 { 33u32 } else { std.num.min(most, fits).to_u32() }
 
     // The contexts of a first row, see `pair`.
     let qw = (w + 1) >> 1
@@ -738,7 +775,7 @@ priv fn finish_row(mut h: HotLane, mut c: ColdLane, mut quads: [u8; 2112], k: [u
     c.at = at + 2 * pitch
     let most = if h.todo == 0 { 0u32 } else { predict_row(mut h, c, mut quads, k) }
     if most > c.limit || h.pos + 2 > h.end * 8 {
-        c.failed = if most <= (c.missing_msbs + 2).to_u32() && h.pos + 2 <= h.end * 8 { 4 } else { 3 }
+        c.failed = if (c.deep != 0 || most <= (c.missing_msbs + 2).to_u32()) && h.pos + 2 <= h.end * 8 { 4 } else { 3 }
         h.qw = 0
         h.todo = 0
         return
@@ -754,7 +791,7 @@ priv fn finish_row(mut h: HotLane, mut c: ColdLane, mut quads: [u8; 2112], k: [u
         // Only a block of more than 8 KB has any data left.
         if c.ms.at < c.ms.end && c.mag_end < ((c.mag + 1) >> 3) + ((qw * most.to_u64() + 1) >> 1) + 48 { refill_fwd(mut c, coded) }
         if most > 15 {
-            magsgn_row32(mut c, qw, quads, c.by, c.less, pitch, mut out[at..at + 2 * pitch])
+            magsgn_large(mut c, qw, quads, c.by, c.less, pitch, mut out[at..at + 2 * pitch])
             c.wide = 1
         } else {
             if c.narrow != 0 { magsgn_narrow(mut c, qw, quads, k, c.by, c.less, pitch, mut out[at..at + 2 * pitch], most <= 8) }
@@ -788,6 +825,7 @@ priv fn open(mut h: HotLane, mut c: ColdLane, k: [u8; 176], coded: [u8], f: [u32
     c.passes = f[6].to_u64()
     c.stripe_causal = f[7] & 1
     c.narrow = (f[7] >> 1) & 1
+    c.deep = f[7] >> 2
     c.top = 0
     c.to = f[8].to_u64()
     c.stride = f[9].to_u64()
@@ -859,7 +897,7 @@ pub fn decode_blocks(mut ws: Workspace, coded: [u8], mut list: [u32], mut out: [
                 refine(mut ws.hot[j], mut ws.cold[j], ws.patterns, coded, mut out)
             }
             let peak = if ws.cold[j].top == 0 { 0u32 } else { (((1u32 << ws.cold[j].top) + 1) << ws.cold[j].by) >> ws.cold[j].less }
-            list[i * BLOCK_WORDS + 11] = ws.cold[j].failed | (if ws.cold[j].narrow != 0 { peak << 8 } else { 0 })
+            list[i * BLOCK_WORDS + 11] = ws.cold[j].failed | ((if ws.cold[j].narrow != 0 { peak } else if ws.cold[j].deep != 0 { ws.cold[j].top } else { 0 }) << 8)
             if i < 32 { ws.row_nz[i] = ws.cold[j].nz_rows }
         }
     }

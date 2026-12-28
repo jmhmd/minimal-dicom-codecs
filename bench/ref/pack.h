@@ -1,5 +1,5 @@
-// For the wrappers around decoders that give rows of 32-bit samples: packs them as interleaved 8- or 16-bit ones, clamped to their
-// range. With vectors for one and three components, so that no decoder loses time here that its users could save.
+// For the wrappers around decoders that give rows of 32-bit samples: packs them as interleaved ones of 8, 16 or 32 bits, clamped
+// to their range. With vectors for one and three components of up to 16 bits, so that no decoder loses time here that its users could save.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -8,7 +8,10 @@
 #include <wasm_simd128.h>
 #endif
 
-struct Range { int32_t lo, hi; Range(uint32_t depth, bool sign) : lo(sign ? -(1 << (depth - 1)) : 0), hi(sign ? (1 << (depth - 1)) - 1 : (1 << depth) - 1) {} };
+struct Range {
+  int32_t lo, hi;
+  Range(uint32_t depth, bool sign) : lo(sign ? (int32_t)-(1ll << (depth - 1)) : 0), hi((int32_t)std::min((1ll << (sign ? depth - 1 : depth)) - 1, (long long)INT32_MAX)) {}
+};
 
 template <class T> static void pack_row(const int32_t* const* rows, uint32_t n, uint32_t w, Range r, T* __restrict out) {
   const int32_t lo = r.lo, hi = r.hi;
@@ -51,8 +54,15 @@ template <class T> static void pack_row(const int32_t* const* rows, uint32_t n, 
   for (; x < w; ++x) for (uint32_t c = 0; c < n; ++c) out[(size_t)x * n + c] = (T)std::min(std::max(rows[c][x], lo), hi);
 }
 
+// More than 16 bits are rare, so they get neither vectors nor a copy in each caller, which would only make modules larger.
+__attribute__((noinline)) static void pack_deep_row(const int32_t* const* rows, uint32_t n, uint32_t w, Range r, int32_t* out) {
+  for (uint32_t x = 0; x < w; ++x) for (uint32_t c = 0; c < n; ++c) *out++ = std::min(std::max(rows[c][x], r.lo), r.hi);
+}
+
 // Row `y` of an image whose rows follow each other in `out`.
 static inline void pack_image_row(const int32_t* const* rows, uint32_t n, uint32_t w, uint32_t depth, bool sign, uint32_t y, uint8_t* out) {
   const size_t at = (size_t)y * w * n;
-  if (depth > 8) pack_row(rows, n, w, Range(depth, sign), (uint16_t*)out + at); else pack_row(rows, n, w, Range(depth, sign), out + at);
+  if (depth > 16) pack_deep_row(rows, n, w, Range(depth, sign), (int32_t*)out + at);
+  else if (depth > 8) pack_row(rows, n, w, Range(depth, sign), (uint16_t*)out + at);
+  else pack_row(rows, n, w, Range(depth, sign), out + at);
 }

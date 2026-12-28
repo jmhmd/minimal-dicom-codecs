@@ -1,7 +1,7 @@
 """Checks the tests: plants one bug at a time in a copy of the codec and expects `blood test` to fail.
   mutants.py DIR [PARTS PART...]    works in DIR; with PARTS, on every PARTSth bug from each PART on
   mutants.py DIR jxl                the bugs for jxl/ instead of those for htj2k/
-Where a bug has a fourth word, it is in code that only runs in WebAssembly, so the copy is built to work that way."""
+A fourth word "wasm" means that the code only runs in WebAssembly, so the copy is built to work that way. Any other is the test to try first."""
 import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile
 WASM = ("priv const NATIVE: bool = std.os.target() != .Wasm", "priv const NATIVE: bool = false")
 MUTANTS = [  # file, or file.function, original text, planted bug
@@ -22,7 +22,7 @@ MUTANTS = [  # file, or file.function, original text, planted bug
     ("decode", "skip(mut h, at, north1 == none)", "skip(mut h, at, true)"),
     ("decode", "if from == 0 { ws.hot[j].west = 0 }", "ws.hot[j].west = 0", "wasm"),
     ("decode", "while at + 16 <= all {", "while at + 8 <= all {"),
-    ("decode", "    c.below16[(16 + 2 * qw) & 2047] = 0\n", ""),
+    ("decode.magsgn_row32", "    c.below16[(16 + 2 * qw) & 2047] = 0\n", ""),
     ("decode", "(29 - c.missing_msbs, if c.passes > 1 { 0 } else { c.down })", "(29 - c.missing_msbs, c.down)"),
     # Block decoder, 16-bit samples: when they are enough, and the size it promises not to exceed.
     ("decode", "14 + less - by", "15 + less - by"),
@@ -145,7 +145,7 @@ MUTANTS = [  # file, or file.function, original text, planted bug
     ("frame", "(f.rings, f.rings_all + f.bands_all)", "(f.rings, f.rings_all)"),
     ("frame", "let x = (2 * count + 7) & ~7u64", "let x = count & ~7u64"),
     ("frame", "    f.bands_all = 2 * f.bands_all\n", ""),
-    ("frame", "f.levels[l].top[b] = std.num.max(f.levels[l].top[b], status >> 8)", "f.levels[l].top[b] = status >> 8"),
+    ("frame", "f.levels[l].top[b] = std.num.max(f.levels[l].top[b], peak)", "f.levels[l].top[b] = peak"),
     # Subsampled colour: its header, its precincts, its own levels, and rows as wide as the image.
     ("frame", "if ((colour - 0x0101) & ~0x0101) != 0 { fail .Unsupported }", ""),
     ("frame", "(if c == 0 { 0x0101 } else { colour })", "colour"),
@@ -193,6 +193,34 @@ MUTANTS = [  # file, or file.function, original text, planted bug
     ("frame", "let edge = w & ~7u64", "let edge = (w + 7) & ~7u64"),
     ("frame", "if at + (w + 7) * size <= rows * row {", "if i + 1 < rows {"),
     ("frame", "    let state = f.state\n    f.state = 0\n", "    let state = f.state\n"),
+    # More than 16 bits: codes of up to 33, what is too large for 32-bit numbers, and the limits of what comes out.
+    ("decode", " || c.deep != 0 { fail .BadParams }", " { fail .BadParams }", "random lists"),
+    ("decode", " && w <= 512 { 33u32 }", " && w <= 256 { 33u32 }", "small frames"),
+    ("decode", " && w <= 512 { 33u32 }", " { 33u32 }", "too large"),
+    ("decode", "((raw & 1) == 0 || (raw >> 30) > 4)", "(raw >> 30) > 4", "too large"),
+    ("decode", "((raw & 1) == 0 || (raw >> 30) > 4)", "(raw & 1) == 0", "too large"),
+    ("decode", "(raw >> 30) > 4)", "(raw >> 30) > 3)", "small frames"),
+    ("decode.magsgn_deep", "    c.below16[(16 + 2 * qw) & 2047] = 0\n", ""),
+    ("decode", "(c.deep != 0 || most <= (c.missing_msbs + 2).to_u32())", "most <= (c.missing_msbs + 2).to_u32()", "too large"),
+    ("decode", "else if ws.cold[j].deep != 0 { ws.cold[j].top }", "else if false { ws.cold[j].top }", "too large"),
+    ("frame", "if hd.depth > 32 { fail .Unsupported }", "if hd.depth > 38 { fail .Unsupported }", "only grey"),
+    ("frame", "if hd.depth > 16 && (hd.comps > 1 || hd.reversible == 0) {", "if hd.depth > 16 && hd.comps > 1 {", "only grey"),
+    ("frame", "if hd.depth > 16 && (hd.comps > 1 || hd.reversible == 0) {", "if hd.depth > 16 && hd.reversible == 0 {", "only grey"),
+    ("frame", "                    if gone < beyond { fail .Unsupported }\n", "", "too large"),
+    ("frame", "            if b > 0 && peak > 30 { fail .Unsupported }\n", "", "too large"),
+    ("frame", "peak = (1u32 << (peak & 31)) >> 1", "peak = (1u32 << (peak & 31)) >> 2", "too large"),
+    ("frame", "        if f.hd.depth > 16 { fail .Unsupported }\n", "", "too large"),
+    ("frame", "    if f.hd.depth > 16 && lo < 0 - MOST_DEEP { fail .Unsupported }\n", "", "too large"),
+    ("frame", "            if f.levels[l].peak > MOST_DEEP.to_u32() { fail .Unsupported }\n", "", "too large"),
+    ("frame", "f.levels[l - 1].peak + t[1] + t[2] + t[3] + 8", "t[1] + t[2] + t[3] + 8", "too large"),
+    ("frame", "f.levels[l - 1].peak + t[1] + t[2] + t[3] + 8", "f.levels[l - 1].peak + t[2] + t[3] + 8", "too large"),
+    ("frame", "f.levels[l - 1].peak + t[1] + t[2] + t[3] + 8", "f.levels[l - 1].peak + t[1] + t[3] + 8", "too large"),
+    ("frame", "f.levels[l - 1].peak + t[1] + t[2] + t[3] + 8", "f.levels[l - 1].peak + t[1] + t[2] + 8", "too large"),
+    ("frame", "std.simd.i32x4.max(std.simd.i32x4.min(v, hi), lo)", "std.simd.i32x4.min(v, hi)"),
+    ("frame", "std.simd.i32x4.max(std.simd.i32x4.min(v, hi), lo)", "std.simd.i32x4.max(v, lo)"),
+    ("frame", "                p.hi = 0x7fffffff\n", ""),
+    ("frame", "                if f.top == f.hd.levels { p.lo = half }\n", ""),
+    ("frame", "if f.top == f.hd.levels { p.lo = half }", "p.lo = half"),
     # Rows of zeros: which are known, and what is left out for them.
     ("decode", "c.nz_rows |= if row < 32", "c.nz_rows = if row < 32"),
     ("decode", "c.nz_rows = if c.passes > 1 { 0xffffffffu32 } else { 0u32 }", "c.nz_rows = 0"),
@@ -297,7 +325,7 @@ def run_jxl(m):
         r = subprocess.run("ulimit -s 65520; blood test --release -x", shell=True, cwd=d, capture_output=True, text=True, timeout=120)
         return "DID NOT BUILD" if "refused=0" not in r.stdout + r.stderr else "caught" if r.returncode else "MISSED", m
 def run(m):
-    where, old, new, *way = m; name, _, function = where.partition(".")
+    where, old, new, *more = m; name, _, function = where.partition("."); way = more == ["wasm"]
     with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
         shutil.copytree("htj2k/src", f"{d}/src"); shutil.copytree("htj2k/testdata", f"{d}/testdata"); shutil.copy("htj2k/package.blood", d)
         p = f"{d}/src/{name}.blood"; s = open(p).read()
@@ -309,7 +337,7 @@ def run(m):
             if s is None: return "STALE", m
             open(p, "w").write(s)
         # The likeliest test alone takes half as long as all of them. Those run if it does not notice.
-        for only in (["-k", FIRST[name]], []):
+        for only in (["-k", more[0] if more and not way else FIRST[name]], []):
             r = subprocess.run(["blood", "test", "--release", "-x", *only], cwd=d, capture_output=True, text=True, timeout=120)
             if "refused=0" not in r.stdout + r.stderr: return "DID NOT BUILD", m
             if r.returncode: return "caught", m

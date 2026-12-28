@@ -229,7 +229,7 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
                 }
                 hd.depth = (b[36].to_u64() & 127) + 1
                 hd.signed = b[36].to_u64() >> 7
-                if hd.depth > 16 { fail .Unsupported }
+                if hd.depth > 32 { fail .Unsupported }
                 seen |= 1
             }
             0xff52 => {
@@ -285,6 +285,7 @@ priv fn read_header(mut hd: Header, d: [u8]) -> u64 fails { FrameError } {
     if hd.colour == 1 && (hd.comps < 3 || halved) { fail .Damaged }
     // Both sets of levels share the room for 33.
     if halved && hd.levels > 15 { fail .Unsupported }
+    if hd.depth > 16 && (hd.comps > 1 || hd.reversible == 0) { fail .Unsupported }
     for c in 0u64..hd.comps {
         if hd.exact[c].to_u64() != hd.reversible || hd.given[c].to_u64() < 3 * hd.levels + 1 { fail .Damaged }
     }
@@ -308,6 +309,12 @@ priv fn band_size(w: u64, h: u64, r: u64, b: u64) -> (u64, u64) {
 priv fn planes_of(hd: Header, c: u64, r: u64, b: u64) -> u64 {
     hd.guard[c].to_u64() + (hd.steps[c * STEPS + (if r == 0 { 0 } else { 3 * r - 3 + b })] >> 11).to_u64() - 1
 }
+
+/// Lossless blocks are decoded as if they had at most 30 planes. More are only there to be on the safe side.
+@inline(always)
+priv fn held_planes(hd: Header, most: u64) -> u64 { if hd.reversible == 1 { std.num.min(most, 30) } else { most } }
+@inline(always)
+priv fn sample_bytes(hd: Header) -> u64 { if hd.depth > 16 { 4 } else if hd.depth > 8 { 2 } else { 1 } }
 
 @inline(never) @overflow(wrap)
 priv fn precinct(hd: Header, r: u64, shift: u64) -> u64 { ((hd.precincts[r].to_u64() >> shift) & 15) - (if r == 0 { 0 } else { 1 }) }
@@ -362,7 +369,7 @@ priv fn lay_out(mut f: Decoder) {
     let tail = f.levels[f.top].ring.pitch + 98 + 2 * f.mixed * full_pitch(f)
     f.need = std.num.max(f.rings + rings + bands + tail, f.low + tree + 66)
     // Samples of 16 bits have to start at an even place, and blocks one wide do not.
-    f.narrow = if f.top == 0 || f.hd.spill == 7 { 0 } else { 1 }
+    f.narrow = if f.top == 0 || f.hd.spill == 7 || f.hd.depth > 16 { 0 } else { 1 }
     f.narrow_rings = f.narrow * f.hd.reversible
     // So far these count samples, and the first band and ring start at 0.
     f.rings_all = rings >> f.narrow_rings
@@ -387,7 +394,7 @@ priv fn lay_out(mut f: Decoder) {
     f.queued = 0
     f.batch_bytes = 0
     f.next = 0
-    f.middle = 0
+    f.middle = if f.hd.depth > 16 && f.hd.signed == 0 { 0 - (1i32 << (f.hd.depth - 1).to_i32()) } else { 0 }
     f.gather_mode = 0
     f.resuming = 0
     f.need_widen = 0
@@ -546,9 +553,11 @@ priv fn packet(mut f: Decoder, d: [u8], mut p: Part, l: u64, c: u64, px: u64, py
                     let len1 = bits(mut rd, d, wide + 63 - (3 * skipped + 1).leading_zeros())
                     let len2 = if passes == 1 { 0 } else { bits(mut rd, d, wide + passes - 2) }
                     if rd.failed { fail why }
-                    if zeros + skipped >= most || most > 30 || len1 > 65535 || len2 > 65535 { fail .Damaged }
+                    let (gone, beyond) = (zeros + skipped, most - held_planes(f.hd, most))
+                    if gone >= most || most - beyond > 30 || len1 > 65535 || len2 > 65535 { fail .Damaged }
+                    if gone < beyond { fail .Unsupported }
                     m[e + 1] = (len1 | (len2 << 16)).to_u32()
-                    m[e + 2] = (zeros + skipped + (passes << 8)).to_u32()
+                    m[e + 2] = (gone - beyond + (passes << 8)).to_u32()
                 }
             }
         }
@@ -711,7 +720,13 @@ priv fn flush_ready(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
         if (status & 0xff) == 4 { f.over = 1 } else if (status & 0xff) != 0 { fail .Damaged }
         let o = f.owner[i].to_u64()
         let (l, j, b) = (o >> 4, (o >> 2) & 3, o & 3)
-        f.levels[l].top[b] = std.num.max(f.levels[l].top[b], status >> 8)
+        let peak = status >> 8
+        // Without 16-bit samples it is the exponent that comes back, and only matters if there are more than 16 bits.
+        if f.hd.depth > 16 {
+            if b > 0 && peak > 30 { fail .Unsupported }
+            peak = (1u32 << (peak & 31)) >> 1
+        }
+        f.levels[l].top[b] = std.num.max(f.levels[l].top[b], peak)
         if b > 0 { f.nz[l * 12 + j * 3 + (b - 1)] |= f.blocks.row_nz[i] }
     }
 }
@@ -773,7 +788,7 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
                 if v.loaded >= bh { continue }
                 let ch = std.num.min(1u64 << v.ycb, bh - v.loaded)
                 let most = planes_of(f.hd, v.from + j, r, b)
-                let down = if f.hd.reversible == 1 { 31 - most } else { spare_bits(most) }
+                let down = if f.hd.reversible == 1 { 31 - held_planes(f.hd, most) } else { spare_bits(most) }
                 // In samples.
                 let start = band_row(v, band_of(v, j, b), v.loaded) << n
                 for x in x0..shrink(bw, v.xcb) {
@@ -797,7 +812,7 @@ priv fn load_blocks(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } 
                     }
                     let entry = [
                         m[e], m[e + 1] & 0xffff, m[e + 1] >> 16, cw.to_u32(), ch.to_u32(), m[e + 2] & 0xff, m[e + 2] >> 8,
-                        (f.hd.causal + 2 * n).to_u32(), to.to_u32(), (v.stride << n).to_u32(), down.to_u32(),
+                        (f.hd.causal + 2 * n + (if f.hd.depth > 16 { 4 } else { 0 })).to_u32(), to.to_u32(), (v.stride << n).to_u32(), down.to_u32(),
                     ]
                     for i in 0u64..11 { f.list[f.queued * BLOCK_WORDS + i] = entry[i] }
                     f.owner[f.queued] = ((l << 4) | (j << 2) | b).to_u16()
@@ -826,6 +841,7 @@ priv fn refill(mut f: Decoder, d: [u8], mut m: [u32]) fails { FrameError } {
     if f.over != 0 {
         f.over = 0
         f.resuming = 0
+        if f.hd.depth > 16 { fail .Unsupported }
         widen_all(mut f, mut m)?
         load_blocks(mut f, d, mut m)?
     }
@@ -858,6 +874,9 @@ priv fn measure(f: Decoder, m: [u32], l: u64, k: u64) -> u32 {
     peak
 }
 
+/// Sums of two samples have to fit into 32 bits, before and after each step.
+priv const MOST_DEEP: i32 = 0x3fffffff
+
 /// Adding a constant to LL adds the same to every sample of the image, exactly, because the 5/3 steps round down. Images stored in 16
 /// unsigned bits rarely fill them, and then lie far from zero: without the middle of their range they fit samples of 16 bits.
 @overflow(wrap)
@@ -870,20 +889,23 @@ priv fn low_row(mut f: Decoder, d: [u8], mut m: [u32], l: u64, y: u64) fails { F
         return
     }
     // The first row of blocks decides on the middle. No colour transform would keep it, and subsampled colour has another one.
-    let (lo, hi) = (0x7fffffffi32, -0x7fffffffi32)
+    let (lo, hi, mid) = (0x7fffffffi32, -0x7fffffffi32, f.middle)
     for i in y..(if y == 0 { std.num.min(v.loaded, v.h) } else { y + 1 }) {
         for j in 0u64..v.comps {
             let row = band_row(v, j, i)
             for x in 0u64..v.w {
-                let s = m[row + x].to_i32()
+                let s = m[row + x].to_i32() - mid
                 lo = std.num.min(lo, s)
                 hi = std.num.max(hi, s)
             }
         }
     }
     if y == 0 && f.narrow != 0 && f.hd.colour == 0 && f.mixed == 0 { f.middle = std.num.max(std.num.min((lo + hi) >> 1, 32767), -32768) }
+    let by = f.middle - mid
     let mid = f.middle
-    f.levels[l].peak = std.num.max(hi - mid, mid - lo).to_u32()
+    // From 2^31 on, unsigned samples of 32 bits pass for negative ones here.
+    if f.hd.depth > 16 && lo < 0 - MOST_DEEP { fail .Unsupported }
+    f.levels[l].peak = std.num.max(hi - by, by - lo).to_u32()
     if f.narrow != 0 && f.levels[l].peak > 32767 { widen_all(mut f, mut m)? }
     let ring = f.levels[l].ring
     for j in 0u64..v.comps {
@@ -921,6 +943,10 @@ priv fn step(mut f: Decoder, d: [u8], mut m: [u32], l: u64) fails { FrameError }
             if all > most && f.levels[l].r > 1 { all = measure(f, m, l - 1, k) + bands }
             if t[1] > 16000 || t[2] + t[3] > 16000 || all > most { widen_all(mut f, mut m)? }
             f.levels[l].peak = std.num.max(f.levels[l].peak, all)
+        } else if f.hd.depth > 16 {
+            let t = f.levels[l].top
+            f.levels[l].peak = std.num.max(f.levels[l].peak, f.levels[l - 1].peak + t[1] + t[2] + t[3] + 8)
+            if f.levels[l].peak > MOST_DEEP.to_u32() { fail .Unsupported }
         }
     }
     let (v, below, n) = (f.levels[l], f.levels[l - 1].ring, f.narrow != 0)
@@ -1011,7 +1037,8 @@ priv struct Pixels { at: [u64; 4], from: u64, end: u64, comps: u64, bytes: u64, 
 
 @inline(never)
 priv fn pack(m: [u32], p: Pixels, reals: [f32; 9], mix: [u8; 144], mut out: [u8], kind: u64) {
-    if p.comps == 2 || p.comps == 4 || (kind == LARGE && p.bytes == 1) { pack_rare(m, p, reals, mut out, kind) }
+    if p.bytes == 4 { pack_deep(m, p, mut out) }
+    else if p.comps == 2 || p.comps == 4 || (kind == LARGE && p.bytes == 1) { pack_rare(m, p, reals, mut out, kind) }
     else if kind == SMALL { pack_small(m, p, reals, mix, mut out) }
     else if kind == LARGE { pack_large(m, p, reals, mix, mut out) }
     else { pack_real(m, p, reals, mix, mut out) }
@@ -1137,6 +1164,17 @@ priv fn rgb32(m: [u32], r0: u64, r1: u64, r2: u64, rounds: u64, p: Pixels, k: Li
         std.simd.u8x16.store_slice(either(m0, a, either(m1, b, c)), mut out, 48 * i)
         std.simd.u8x16.store_slice(either(m0, c, either(m1, a, b)), mut out, 48 * i + 16)
         std.simd.u8x16.store_slice(either(m0, b, either(m1, c, a)), mut out, 48 * i + 32)
+    }
+}
+/// More than 16 bits. Only one component, and what makes it unsigned is in the samples already, see `low_row`.
+@inline(never) @overflow(wrap)
+priv fn pack_deep(m: [u32], p: Pixels, mut out: [u8]) {
+    let (lo, hi) = (std.simd.i32x4.splat(p.lo), std.simd.i32x4.splat(p.hi))
+    let (at, rounds) = (p.at[0] + p.from, (((p.end - p.from) & 0xfffff) + 7) >> 3)
+    assert at <= m.len() && 8 * rounds <= m.len() - at && 32 * rounds <= out.len()
+    for i in 0u64..2 * rounds {
+        let v = i32_of(bytes_of_u32(std.simd.u32x4.load_slice(m, at + 4 * i)))
+        std.simd.u8x16.store_slice(bytes_of_i32(std.simd.i32x4.max(std.simd.i32x4.min(v, hi), lo)), mut out, 16 * i)
     }
 }
 /// One loop for all that is rare: two or four components, and samples of 8 bits that need 32 on the way. Slower than the others, but far from
@@ -1312,7 +1350,7 @@ pub fn frame_info(mut f: Decoder, d: [u8], reduce: u64, rgb: bool, mut info: [u3
     f.rgb = if rgb && f.hd.comps == 3 && f.hd.colour == 0 { 1 } else { 0 }
     f.top = f.hd.levels - std.num.min(reduce, f.hd.levels)
     lay_out(mut f)
-    let bytes: u64 = if f.hd.depth > 8 { 2 } else { 1 }
+    let bytes = sample_bytes(f.hd)
     let (w, h) = (f.levels[f.top].w, f.levels[f.top].h)
     let all = [
         w, h, f.hd.comps, f.hd.depth, f.hd.signed, w * h * f.hd.comps * bytes, f.need, f.hd.levels, f.hd.levels - f.top, f.hd.ends[f.top].to_u64(),
@@ -1355,7 +1393,7 @@ pub fn breakpoints(mut f: Decoder, d: [u8], mut m: [u32], mut ends: [u32]) fails
 pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails { FrameError } {
     if f.state == 0 { fail .Damaged }
     if f.window == 0 { f.total = d.len() }
-    let bytes: u64 = if f.hd.depth > 8 { 2 } else { 1 }
+    let bytes = sample_bytes(f.hd)
     let (w, comps) = (f.levels[f.top].w, f.hd.comps)
     let size = comps * bytes
     let row = w * size
@@ -1426,6 +1464,11 @@ pub fn decode_rows(mut f: Decoder, d: [u8], mut m: [u32], mut out: [u8]) fails {
         if i == 0 {
             p.lo = 0 - half - f.middle
             p.hi = half - 1 - f.middle
+            // OpenJPH turns unsigned samples above 2^31 into negative ones, and back. At smaller sizes the wavelet makes those out of dark edges, too.
+            if f.hd.depth == 32 {
+                p.hi = 0x7fffffff
+                if f.top == f.hd.levels { p.lo = half }
+            }
             p.lift = (f.middle + (if f.hd.signed == 0 { half } else { 0 })).to_i16()
         }
         if f.mixed == 0 {

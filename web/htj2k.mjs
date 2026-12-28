@@ -65,7 +65,7 @@ class Decoder {
     const info = this.decodeRows(bytes, (rows, y, { width, height, components, bits, signed }) => {
       if (!all) {
         // Not before the first rows are there: a damaged header can claim any size.
-        const type = bits > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array, count = width * height * components;
+        const type = bits > 16 ? (signed ? Int32Array : Uint32Array) : bits > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array, count = width * height * components;
         pixels = target ? new type(target.buffer ?? target, target.byteOffset ?? 0, count) : new type(count);
         all = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
         rowBytes = all.length / height; // a whole number, unlike y / height

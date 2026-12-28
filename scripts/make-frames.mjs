@@ -1,13 +1,13 @@
 // Packs small frames and what OpenJPH makes of them into htj2k/testdata/frames.bin, for `blood test`: the held-out ones, and some of
 // scripts/fuzz-frames.mjs, chosen to have every kind of content and of layout among them. Some more are drawn so that one rule
-// of the decoder decides whether they come out right.
+// of the decoder decides whether they come out right. Those that it has to refuse go into htj2k/testdata/refused.bin.
 // OpenJPH never writes three kinds of packet that the standard allows, so those are made here.
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openjph, isLossy } from "../bench/frame.mjs";
-import { encode, make } from "./fuzz-frames.mjs";
+import { deepFrame, encode, make } from "./fuzz-frames.mjs";
 
 // A packet's header, as bytes: none of them is followed by one above 0x7f if it is 0xff.
 function stuffed(bits) {
@@ -118,6 +118,37 @@ for (const [w, h, x, y] of [[45, 21, 1, 0], [21, 45, 0, 1], [45, 37, 1, 1], [150
 }
 // A frame gets in if it has something that none before it had: content with a wavelet, sample format, tile-parts, order, block shape.
 const seen = new Set(), dir = mkdtempSync(join(tmpdir(), "frames-")), coded = async (f) => { const { bytes, why } = await encode(f, dir); if (!bytes) throw new Error(why); return bytes; };
+// More than 16 bits: [w, h, bits, signed, [levels, xcb, ycb], sample at (x, y)], and those that the decoder has to refuse. The seeds show what is
+// wrong with it if one of its rules is missing, or are small frames of a kind that these lack.
+const deepOnes = async (drawn, seeds) => {
+  const out = [], check = (name, bytes, pixels) => { const r = theirs.decode(bytes, 1 << 22); if (r.status || Buffer.compare(Buffer.from(r.pixels.slice(0, pixels.length)), pixels)) throw new Error(`${name}: OpenJPH does not give back the original`); out.push([name, bytes]); };
+  for (const [name, [w, h, bits, signed, how, at]] of Object.entries(drawn)) {
+    // OpenJPH writes unsigned samples from 2^31 on as negative ones. To have them as in the standard, they are written as signed ones, and then one
+    // bit of the header is changed.
+    const v = Array.from({ length: w * h }, (_, i) => at(i % w, Math.floor(i / w))), other = !signed && Math.max(...v) >= 2 ** 31, f = other ? deepFrame(Int32Array.from(v, (v) => v - 2 ** 31), [w, h], bits, true, how) : deepFrame((signed ? Int32Array : Uint32Array).from(v), [w, h], bits, signed, how);
+    const bytes = await coded({ seed: "drawn", ...f }); if (other) bytes[42] &= 127; check(name, bytes, other ? Buffer.from(Uint32Array.from(v).buffer) : f.pixels);
+  }
+  for (const seed of seeds) { const f = make(seed); check(`deep ${seed}`, await coded(f), f.pixels); }
+  return out;
+};
+frames.push(...await deepOnes({
+  "dose": [44, 37, 32, false, [3, 64, 64], (x, y) => { const r = Math.hypot(x - 20, y - 17); return r > 15 ? 0 : Math.round(2 ** 20 * (r < 6 ? 1 : (15.5 - r) / 9.5)) + noise(x, y); }],
+  "a wide block of 32 bits": [600, 2, 32, false, [1, 512, 8], noise],
+}, [46863, 225343, 95183, 50527, 231391, 27999, 225551, 102607]));
+// Of twice the size, with nothing in the bands that this takes.
+const between = (at) => (x, y) => { const to = (i, f) => (i & 1 ? Math.floor((f(i >> 1) + f(Math.min(7, (i >> 1) + 1))) / 2) : f(i >> 1)); return to(y, (y) => to(x, (x) => at(x, y))); }, high = 2 ** 30 - 2 ** 28 - 20;
+const refused = await deepOnes({
+  // Taken for small ones, the bright samples would still come out right, but not the one between them and the dark ones.
+  "bright beside dark": [16, 2, 32, false, [1, 64, 64], (x) => (x < 7 ? 0 : x > 7 ? 2 ** 32 - 1 : 2 ** 31 - 1)],
+  "from 2^31 on": [16, 2, 32, false, [1, 64, 64], () => 2 ** 31 + 5],
+  "HL": [16, 16, 31, false, [2, 64, 64], between((x) => high + (x & 1) * 2 ** 29)],
+  "LH": [16, 16, 31, false, [2, 64, 64], between((x, y) => high + (y & 1) * 2 ** 29)],
+  "a row of blocks that is too long": [2048, 3, 32, false, [1, 1024, 4], noise],
+}, [113215, 163679, 134639, 103455, 225055]);
+{ // Four bits, but the header says that they are the highest of 37.
+  const bytes = await coded({ seed: "drawn", files: [Buffer.concat([Buffer.from("P5\n8 8\n15\n"), Buffer.from(Array.from({ length: 64 }, (_, i) => noise(i & 7, i >> 3) & 15))])], comps: 1, signed: false, args: ["-reversible", "true", "-num_decomps", "0"] }), qcd = bytes.indexOf(Buffer.from([0xff, 0x5c]));
+  bytes[42] = 31; bytes[qcd + 4] = 7 << 5; bytes[qcd + 5] = 31 << 3; refused.push(["the highest bits only", bytes]);
+}
 for (const lossy of [false, true]) {
   const args = ["-reversible", `${!lossy}`, "-num_decomps", "1", ...(lossy ? ["-qstep", "0.00002"] : [])], flat = await coded({ seed: "flat", files: [Buffer.concat([Buffer.from("P5\n8 64\n65535\n"), Buffer.from(Array(1024).fill(0).map((_, i) => (i & 1 ? 0 : 128)))])], comps: 1, signed: false, args });
   for (const band of lossy ? [0, 2] : [1]) frames.push([`refined, in band ${band}${lossy ? ", lossy" : ""}`, refined(flat, band)]);
@@ -126,7 +157,7 @@ for (const lossy of [false, true]) {
 for (const seed of [2328, 3128, 13064]) frames.push([`spot ${seed}`, await coded(make(seed))]);
 for (const thin of [false, true]) for (let seed = 1; seed < 4000; seed++) {
   const f = make(seed), size = f.pixels.length, has = (o) => f.args[f.args.indexOf(o) + 1], [across, down] = f.half;
-  if (size < 300 || size > (thin ? 3000 : 6000) || (f.levels === 0 && !thin) || f.kind === "spot" || thin !== across + down > 0) continue;
+  if (size < 300 || size > (thin ? 3000 : 6000) || (f.levels === 0 && !thin) || f.kind === "spot" || f.deep || thin !== across + down > 0) continue;
   const [, w, h, , bits] = /^(\d+)x(\d+)x(\d+) (\d+)/.exec(f.what).map(Number), block = has("-block_size").slice(1, -1).split(",").map(Number);
   if (w < 6 || h < 6) continue;
   const order = has("-prog_order"), traits = thin
@@ -143,10 +174,13 @@ for (const [name, bytes] of frames) {
   const cod = bytes.indexOf(Buffer.from([0xff, 0x52])), images = []; let wide;
   for (let reduce = 0; reduce <= bytes[cod + 9]; reduce++) {
     const r = theirs.decode(bytes, 1 << 20, reduce); if (r.status) throw new Error(`${name}, reduced ${reduce} times`);
-    wide = r.depth > 8 ? 2 : 1; images.push(Buffer.from(r.pixels.slice(0, r.w * r.h * r.comps * wide)));
+    wide = r.depth > 16 ? 4 : r.depth > 8 ? 2 : 1; images.push(Buffer.from(r.pixels.slice(0, r.w * r.h * r.comps * wide)));
   }
   const words = [bytes.length, wide, isLossy(bytes) ? 1 : 0, images.length, ...images.map((i) => i.length)], head = Buffer.alloc(4 * words.length);
   words.forEach((v, i) => head.writeUInt32LE(v, 4 * i));
   parts.push(head, pad(bytes), ...images.map((i) => pad(i, 4)));
 }
-writeFileSync("htj2k/testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames`); if (process.env.LIST) console.log(frames.map(([name, b]) => `${name}: ${b.length} bytes`).join("\n"));
+writeFileSync("htj2k/testdata/frames.bin", Buffer.concat(parts)); console.log(`${frames.length} frames, and ${refused.length} to refuse`);
+// Each has its length, and how many smaller sizes have to be refused, too.
+writeFileSync("htj2k/testdata/refused.bin", Buffer.concat(refused.flatMap(([name, bytes]) => { const head = Buffer.alloc(8); head.writeUInt32LE(bytes.length); head.writeUInt32LE(name === "from 2^31 on" ? 1 : 0, 4); return [head, pad(bytes)]; })));
+ if (process.env.LIST) console.log(frames.map(([name, b]) => `${name}: ${b.length} bytes`).join("\n"));

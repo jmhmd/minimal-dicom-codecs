@@ -6,14 +6,14 @@
 // Then comes every smaller size, from just the bytes that it needs. A lossless one must equal what the forward transform, done here
 // on the original as the standard defines it, leaves in its lowest band; a lossy one is compared with OpenJPH's.
 // The native build has to agree with OpenJPH on the same frames, at every size.
-// In one frame of eight the second and third component have half the width, half the height or both. Where three components come without a colour
-// transform, they are also decoded as if they were YCbCr, to RGB.
+// One frame of sixteen has more than 16 bits per sample. In one of eight the second and third component have half the width, half the height or
+// both. Where three components come without a colour transform, they are also decoded as if they were YCbCr, to RGB.
 import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { bare, blood, compare, openjph } from "../bench/frame.mjs";
+import { bare, blood, compare, openjph, typeOf } from "../bench/frame.mjs";
 
 const run = promisify(execFile), COMPRESS = ".tools/ojph-dump-src/b/src/apps/ojph_compress/ojph_compress";
 
@@ -100,6 +100,27 @@ function spot(seed, r) {
   }
 }
 
+// A grey frame of more than 16 bits, for `encode`. Only without loss may there be so many.
+export function deepFrame(pixels, [w, h], bits, signed, [levels, ...block], order = "RPCL") {
+  const size = (bits + 7) >> 3, file = Buffer.alloc(w * h * size); pixels.forEach((v, i) => file.writeUIntLE(v < 0 ? v + 2 ** (8 * size) : v, i * size, size));
+  const args = ["-reversible", true, "-num_decomps", levels, "-block_size", `{${block}}`, "-prog_order", order, "-dims", `{${w},${h}}`, "-num_comps", 1, "-downsamp", "{1,1}", "-signed", signed, "-bit_depth", bits];
+  return { files: [file], deep: true, comps: 1, signed, half: [0, 0], steps: [], pixels: Buffer.from(pixels.buffer), args: args.map(String), lossless: true, levels };
+}
+// What counts is how many bits the samples need: up to 25 have to do. With more the decoder may refuse a frame, because its 32-bit numbers are not
+// certain to be enough.
+function deep(seed, r) {
+  const bits = 17 + r.below(16), used = Math.min(bits, r.chance(0.8) ? 1 + r.below(25) : 26 + r.below(7)), max = 2 ** used - 1, half = 2 ** (bits - 1);
+  const side = () => (r.chance(0.1) ? 1 + r.below(12) : 2 + r.below(150)), wide = r.chance(0.1), [w, h] = wide ? [200 + r.below(900), 1 + r.below(12)] : [side(), side()];
+  // Signed ones lie around 0, and unsigned ones at an end of their range, mostly the lower one.
+  const signed = r.chance(0.3), base = signed ? half - 2 ** (used - 1) : r.chance(0.15) ? 2 * half - 1 - max : 0, kind = r.pick(Object.keys(KINDS)), f = KINDS[kind](r, max);
+  const plane = Uint32Array.from({ length: w * h }, (_, i) => base + Math.max(0, Math.min(max, Math.round(f(i % w, Math.floor(i / w)))))), pixels = typeOf(bits, signed).from(plane, (v) => (signed ? v - half : v));
+  const levels = r.pick([0, 1, 2, 3, 4, 5, 5, 6]), xcb = wide ? 8 + r.below(3) : 2 + r.below(7), ycb = 2 + r.below(11 - xcb), block = r.chance(0.4) ? [64, 64] : [2 ** xcb, 2 ** ycb];
+  const frame = deepFrame(pixels, [w, h], bits, signed, [levels, ...block], r.pick(["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"])); if (r.chance(0.25)) frame.args.push("-tileparts", "R", "-tlm_marker", "true");
+  // Blocks 1,024 wide have less room.
+  const sure = signed ? used <= 25 : base + max < 2 ** 25 && (block[0] < 1024 || bits < 31);
+  return { ...frame, seed, kind, sure, planes: [plane], stripe: 1 + r.below(r.pick([3, 40, h])), what: `${w}x${h}x1 ${bits} bits, ${used} used${signed ? ", signed" : base ? ", at the top" : ""} ${kind}` };
+}
+
 // One sample of each component after the other, as the decoder hands them out: those of a smaller one are repeated.
 function spread(planes, w, h, [across, down]) {
   const comps = planes.length, out = new planes[0].constructor(w * h * comps);
@@ -108,7 +129,7 @@ function spread(planes, w, h, [across, down]) {
 }
 
 export function make(seed) {
-  const r = generator(seed); if (seed % 16 === 8) return spot(seed, r);
+  const r = generator(seed); if (seed % 16 === 8) return spot(seed, r); if (seed % 16 === 15) return deep(seed, r);
   // Now and then one that is too large to be in memory whole.
   const large = seed % 50 === 0, side = () => (large ? 500 + r.below(500) : r.chance(0.3) ? 1 + r.below(12) : r.chance(0.7) ? 1 + r.below(150) : 1 + r.below(700));
   const w = side(), h = side(), any3 = r.pick([1, 1, 1, 3, 3, 2, 4]), half = seed % 8 === 4 ? r.pick([[1, 0], [1, 0], [1, 1], [0, 1]]) : [0, 0], thin = half[0] + half[1] > 0, comps = thin ? 3 : any3, bits = r.pick([1, 4, 7, 8, 8, 9, 10, 12, 12, 14, 15, 16, 16, 16]), max = 2 ** bits - 1;
@@ -142,7 +163,7 @@ export async function encode(f, dir) {
   const name = (i, type) => join(dir, `${f.seed}-${i}.${type}`), grey = f.args.filter((a, i) => a !== "-colour_trans" && f.args[i - 1] !== "-colour_trans");
   try {
     return { bytes: join_(await Promise.all(f.files.map(async (d, i) => {
-      const one = d[1] === 53 && !f.args.includes("-dims"), from = name(i, one ? "pgm" : f.args.includes("-dims") ? "yuv" : "ppm"), to = name(i, "j2c"); writeFileSync(from, d);
+      const one = d[1] === 53 && !f.args.includes("-dims"), from = name(i, f.deep ? "raw" : one ? "pgm" : f.args.includes("-dims") ? "yuv" : "ppm"), to = name(i, "j2c"); writeFileSync(from, d);
       const args = [...(one ? grey : f.args)]; if (f.steps?.[i] && args.includes("-qstep")) args[args.indexOf("-qstep") + 1] = String(f.steps[i]);
       try { await run(COMPRESS, ["-i", from, "-o", to, ...args]); return readFileSync(to); } finally { rmSync(from); rmSync(to, { force: true }); }
     })), f.comps, f.signed, f.half ?? [0, 0]) };
@@ -163,7 +184,7 @@ function halved(v, w, h) {
 }
 // The original of a lossless frame at each of its smaller sizes. The colour transform comes before the wavelet, so it has to be undone afterwards.
 function* originals(f, { w, h, depth, signed }) {
-  const least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1, type = depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array, [across, down] = f.half;
+  const least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1, type = typeOf(depth, signed), [across, down] = f.half;
   let planes = f.planes.map((p, c) => ({ v: Int32Array.from(p, (v) => v + least), w: c ? (w + across) >> across : w, h: c ? (h + down) >> down : h })); const colour = tinted(f);
   if (colour) { const [r, g, b] = planes.map((p) => p.v), of = (i, f) => { planes[i].v = g.map(f); }; of(0, (v, i) => (r[i] + 2 * v + b[i]) >> 2); of(1, (v, i) => b[i] - v); of(2, (v, i) => r[i] - v); }
   for (;;) {
@@ -177,7 +198,7 @@ const tinted = (f) => f.args.includes("-colour_trans") && f.args[f.args.indexOf(
 // What is wrong with an image that was to be turned from YCbCr into RGB, given the one before that. A lossy one is rounded, and one that is lossy,
 // smaller or spoilt by the encoder tells nothing where it was cut off at the ends of the range.
 function untinted(rgb, plain, { depth, signed }, lossless, cut) {
-  const view = (p) => new (depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array)(new Uint8Array(p).buffer), [is, was] = [view(rgb), view(plain)], least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1, half = signed ? 0 : 2 ** (depth - 1);
+  const view = (p) => new (typeOf(depth, signed))(new Uint8Array(p).buffer), [is, was] = [view(rgb), view(plain)], least = signed ? -(2 ** (depth - 1)) : 0, most = least + 2 ** depth - 1, half = signed ? 0 : 2 ** (depth - 1);
   if (is.length !== was.length) return "another size";
   for (let i = 0; i < is.length; i += 3) {
     const [y, cb, cr] = [was[i], was[i + 1], was[i + 2]], u = cb - half, v = cr - half; if (cut && [y, cb, cr].some((v) => v === least || v === most)) continue;
@@ -189,7 +210,7 @@ function untinted(rgb, plain, { depth, signed }, lossless, cut) {
 
 if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
   const count = +(process.argv[2] ?? 400), first = +(process.argv[3] ?? 1), dir = mkdtempSync(join(tmpdir(), "fuzz-frames-"));
-  const [mine, theirs, once] = [await blood(), await openjph(), await bare()], tally = { lossless: 0, lossy: 0, subsampled: 0, "smaller sizes": 0, "as RGB": 0, "not coded": 0, refused: 0, "refused by both": 0, "spoilt by the encoder": 0 }; let bad = 0; const lossy = { samples: 0, other: 0, mine: 0, theirs: 0 };
+  const [mine, theirs, once] = [await blood(), await openjph(), await bare()], tally = { lossless: 0, lossy: 0, subsampled: 0, "above 16 bits": 0, "smaller sizes": 0, "as RGB": 0, "not coded": 0, refused: 0, "refused by both": 0, "spoilt by the encoder": 0 }; let bad = 0; const lossy = { samples: 0, other: 0, mine: 0, theirs: 0 };
   // Every smaller size, from just the bytes that it needs. Returns what is wrong, if anything.
   function smaller(f, bytes, a, known) {
     const ends = mine.breakpoints(bytes), header = mine.breakpoints(bytes.subarray(0, bytes.indexOf(Buffer.from([0xff, 0x90, 0, 10])) + 12)), truth = known ? originals(f, a) : null;
@@ -219,19 +240,19 @@ if (process.argv[1]?.endsWith("fuzz-frames.mjs")) {
     const f = make(seed), fail = (why) => { bad++; console.log(`FAIL seed ${seed}: ${why}\n     ${f.what} ${f.args.join(" ")}`); }, { bytes, why } = await encode(f, dir);
     if (!bytes) { tally["not coded"]++; if (process.env.WHY) console.log(seed, f.what, why.slice(0, 200)); return; }
     const a = mine.decode(bytes); a.pixels &&= a.pixels.slice(); // the next decode uses the same memory
-    if (a.status === 2) { tally.refused++; return; }
     const size = f.pixels.length;
+    if (a.status === 2) { if (f.sure && !Buffer.compare(theirs.decode(bytes, size).pixels, f.pixels)) fail("refused, but OpenJPH gets it back"); tally.refused++; return; }
     if (!a.status) { coded.push(join(dir, `${seed}.j2c`)); writeFileSync(coded.at(-1), bytes); }
     if (a.status) { if (theirs.decode(bytes, size).status) tally["refused by both"]++; else fail(`status ${a.status}, but OpenJPH decodes it`); return; }
     for (const rows of [Infinity, f.stripe]) { const b = once(bytes, rows); if (b.status || Buffer.compare(b.pixels, a.pixels)) return fail(`${rows} rows per call: status ${b.status} or other pixels`); }
-    if (a.subsampled !== f.half.some(Boolean)) return fail(`subsampled: ${a.subsampled}`); if (a.subsampled) tally.subsampled++;
+    if (a.subsampled !== f.half.some(Boolean)) return fail(`subsampled: ${a.subsampled}`); if (a.subsampled) tally.subsampled++; if (f.deep) tally["above 16 bits"]++;
     const exact = Buffer.compare(a.pixels, f.pixels) === 0, wrong = smaller(f, bytes, a, f.lossless && exact) ?? tint(f, bytes, a, 0, !(f.lossless && exact)); if (wrong) return fail(wrong);
     if (f.lossless && exact) { tally.lossless++; return; }
     const b = theirs.decode(bytes, size); if (b.status) return fail("OpenJPH refuses it");
     // The encoder declares too few bit-planes for some frames: without a wavelet, where it spoils the lowest value a sample can have, and
     // for samples of one bit. Both decoders must then make the same of what is left.
     if (f.lossless) { tally["spoilt by the encoder"]++; if (Buffer.compare(a.pixels, b.pixels)) fail("differs from the original and from OpenJPH"); return; }
-    const d = compare(a.pixels, b.pixels, a), n = f.pixels.length / (a.depth > 8 ? 2 : 1); tally.lossy++;
+    const d = compare(a.pixels, b.pixels, a), n = f.pixels.length / typeOf(a.depth).BYTES_PER_ELEMENT; tally.lossy++;
     lossy.samples += n; lossy.other += d.count; lossy.mine += n * compare(a.pixels, f.pixels, a).mean; lossy.theirs += n * compare(b.pixels, f.pixels, a).mean;
     if (d.most > 1) fail(`lossy, off by up to ${d.most}`);
   }

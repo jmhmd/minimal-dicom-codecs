@@ -20,6 +20,9 @@ const module = async (file) => {
 // Safari's shell has no Buffer to do this.
 const differ = (a, b) => { if (a.length !== b.length) return true; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true; return false; };
 
+// The arrays that a decoder's samples fit in.
+export const typeOf = (depth, signed) => (depth > 16 ? (signed ? Int32Array : Uint32Array) : depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array);
+
 // Room for one frame, used over and over so that no benchmark measures its allocation.
 export const keeper = () => { let all = new Uint8Array(0); return (n) => (all.length >= n ? all : (all = new Uint8Array(n))).subarray(0, n); };
 const WASM = process.env.BLOOD_WASM ?? "build/dist/htj2k.wasm";
@@ -31,7 +34,7 @@ export async function blood(file = WASM) {
     let pixels, row;
     try {
       const { width: w, height: h, components: comps, bits: depth, signed, levels, subsampled } = d.decodeRows(bytes, (rows, y, i) => {
-        if (y === 0) pixels = room((row = i.width * i.components * (i.bits > 8 ? 2 : 1)) * i.height);
+        if (y === 0) pixels = room((row = i.width * i.components * typeOf(i.bits).BYTES_PER_ELEMENT) * i.height);
         pixels.set(rows, y * row);
       }, { reduce, rgb });
       return { status: 0, w, h, comps, depth, signed: signed ? 1 : 0, levels, subsampled, pixels };
@@ -88,10 +91,10 @@ export function isLossy(d) {
   return false;
 }
 // Only the pixels of one frame: OpenJPH gets room for more when it decodes a smaller size.
-const trimmed = (r) => ({ ...r, pixels: r.pixels?.slice(0, r.w * r.h * r.comps * (r.depth > 8 ? 2 : 1)) });
+const trimmed = (r) => ({ ...r, pixels: r.pixels?.slice(0, r.w * r.h * r.comps * typeOf(r.depth).BYTES_PER_ELEMENT) });
 // Largest difference between two images, how many samples differ, and the mean squared difference.
 export function compare(a, b, r) {
-  const wide = r.depth > 8, view = (p) => new (wide ? (r.signed ? Int16Array : Uint16Array) : r.signed ? Int8Array : Uint8Array)(p.slice().buffer);
+  const view = (p) => new (typeOf(r.depth, r.signed))(p.slice().buffer);
   const x = view(a), y = view(b); let most = 0, count = 0, sum = 0;
   for (let i = 0; i < x.length; i++) { const d = Math.abs(x[i] - y[i]); if (d) { count++; sum += d * d; if (d > most) most = d; } }
   return { most, count, share: count / x.length, mean: sum / x.length };

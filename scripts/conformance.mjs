@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createDecoder, FrameError } from "../web/htj2k.mjs";
+import { typeOf } from "../bench/frame.mjs";
 
 const SUITES = process.env.SUITES ?? ".tools/suites", ISO = `${SUITES}/iso`, OJPH = `${SUITES}/openjph/openjph`, CS = `${SUITES}/cornerstone/packages/openjphjs/test`;
 const CS3D = `${SUITES}/cornerstone3d/packages/dicomImageLoader/testImages`, OPJ = `${SUITES}/openjpeg/input/nonregression`, GROK = `${SUITES}/grok/input/nonregression`;
@@ -41,7 +42,7 @@ const MORE = {
 
 const list = (dir, ext) => readdirSync(dir, { recursive: true }).filter((f) => ext.test(f)).sort().map((f) => join(dir, f));
 const name = (f) => basename(f).replace(/\.\w+$/, "");
-const samples = (bytes, depth, signed) => new (depth > 8 ? (signed ? Int16Array : Uint16Array) : signed ? Int8Array : Uint8Array)(bytes.buffer, bytes.byteOffset, bytes.length / (depth > 8 ? 2 : 1));
+const samples = (bytes, depth, signed) => { const type = typeOf(depth, signed); return new type(bytes.buffer, bytes.byteOffset, bytes.length / type.BYTES_PER_ELEMENT); };
 const swapped = (b) => { const o = new Uint8Array(b.length); for (let i = 0; i < b.length; i += 2) { o[i] = b[i + 1]; o[i + 1] = b[i]; } return o; };
 
 function codestream(b) {
@@ -99,19 +100,19 @@ function errors(a, ref) {
 function beyond(b) {
   const what = new Set(), u16 = (p) => b.readUInt16BE(p), u32 = (p) => b.readUInt32BE(p);
   const other = { 0xff53: "component styles", 0xff5e: "regions of interest", 0xff5f: "order changes", 0xff60: "packed headers", 0xff61: "packed headers", 0xff72: "other wavelets", 0xff79: "other wavelets", 0xff76: "NLT" };
-  let size, order, levels, style, first = true;
+  let size, deep, order, levels, style, first = true;
   for (let p = 2; p + 12 < b.length; p += 2 + u16(p + 2)) {
     const m = u16(p);
     if (m === 0xff51) {
       const [w, h, x, y, tw, th, tx, ty] = Array.from({ length: 8 }, (_, i) => u32(p + 6 + 4 * i)), comps = u16(p + 38); size = [w, h];
       if (x || y || tx || ty) what.add("origin"); if (Math.ceil((w - tx) / tw) * Math.ceil((h - ty) / th) > 1) what.add("tiles");
-      if (comps > 4) what.add("components");
-      for (let c = 0; c < comps; c++) { const q = p + 40 + 3 * c; if ((b[q] & 127) > 15) what.add("depth"); if (b[q] !== b[p + 40]) what.add("mixed depths"); }
+      if (comps > 4) what.add("components"); deep = (b[p + 40] & 127) > 15;
+      for (let c = 0; c < comps; c++) { const q = p + 40 + 3 * c; if ((b[q] & 127) > (comps > 1 ? 15 : 31)) what.add("depth"); if (b[q] !== b[p + 40]) what.add("mixed depths"); }
       const by = Array.from({ length: comps }, (_, c) => u16(p + 41 + 3 * c)), colour = [0x0101, 0x0102, 0x0201, 0x0202].includes(by[1]);
       if (by.some((v) => v !== 0x0101) && !(comps === 3 && by[0] === 0x0101 && by[1] === by[2] && colour)) what.add("other subsampling");
     } else if (m === 0xff52) {
       [order, levels, style] = [b[p + 5], b[p + 9], b[p + 12]];
-      if (u16(p + 6) > 1) what.add("layers"); if ((style & ~8) !== 0x40) what.add(style & 0x40 ? "HT mixed with older blocks" : "not HT"); if (b[p + 8] > 1) what.add("component transforms"); if (b[p + 13] > 1) what.add("other wavelets");
+      if (u16(p + 6) > 1) what.add("layers"); if ((style & ~8) !== 0x40) what.add(style & 0x40 ? "HT mixed with older blocks" : "not HT"); if (b[p + 8] > 1) what.add("component transforms"); if (b[p + 13] > 1) what.add("other wavelets"); if (deep && b[p + 13] === 0) what.add("depth");
       if (b[p + 4] & 1) for (let r = 0; r <= levels; r++) {
         const s = b[p + 14 + r], [px, py] = [s & 15, s >> 4], down = 2 ** (levels - r);
         if (order > 2 && (Math.ceil(size[0] / down) > 2 ** px || Math.ceil(size[1] / down) > 2 ** py)) what.add("precincts by position");

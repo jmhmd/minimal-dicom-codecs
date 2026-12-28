@@ -29,6 +29,8 @@ static Library open_library(const std::string& path) {
   return {stem(path), (Decode)dlsym(l, "c_frame")};
 }
 struct Frame { std::vector<uint8_t> data; uint32_t len, w, h, comps, depth; bool sign; size_t size; };
+// Bytes per sample, as every library here writes them.
+static uint32_t wide(uint32_t depth) { return depth > 16 ? 4 : depth > 8 ? 2 : 1; }
 static uint32_t be(const uint8_t* p, int n) { uint32_t v = 0; while (n--) v = v << 8 | *p++; return v; }
 // A frame, what its SIZ marker says, and the bytes that its pixels take. Some decoders read a little past the end.
 static Frame load(const char* path, uint32_t reduce) {
@@ -38,12 +40,16 @@ static Frame load(const char* path, uint32_t reduce) {
   fclose(f);
   const uint8_t* d = r.data.data(); auto halved = [&](uint32_t v) { return (uint32_t)(((uint64_t)v + (1ull << reduce) - 1) >> reduce); };
   r.w = halved(be(d + 8, 4) - be(d + 16, 4)); r.h = halved(be(d + 12, 4) - be(d + 20, 4)); r.comps = be(d + 40, 2); r.depth = (d[42] & 127) + 1; r.sign = d[42] > 127;
-  r.size = (size_t)r.w * r.h * r.comps * (r.depth > 8 ? 2 : 1); return r;
+  r.size = (size_t)r.w * r.h * r.comps * wide(r.depth); return r;
 }
 static bool fits(const Frame& f, const uint32_t* i) { return i[0] == f.w && i[1] == f.h && i[2] == f.comps && i[3] == f.depth && (i[4] != 0) == f.sign; }
 
-template <class T> static void differ(const uint8_t* a, const uint8_t* b, size_t n, int& most, size_t& count) {
-  const T *x = (const T*)a, *y = (const T*)b; for (size_t i = 0; i < n; ++i) { const int d = std::abs((int)x[i] - (int)y[i]); if (d) { ++count; most = std::max(most, d); } }
+template <class T> static void differ_as(const uint8_t* a, const uint8_t* b, size_t n, int64_t& most, size_t& count) {
+  const T *x = (const T*)a, *y = (const T*)b; for (size_t i = 0; i < n; ++i) { const int64_t d = std::llabs((int64_t)x[i] - (int64_t)y[i]); if (d) { ++count; most = std::max(most, d); } }
+}
+static void differ(const uint8_t* a, const uint8_t* b, size_t n, uint32_t depth, bool sign, int64_t& most, size_t& count) {
+  const auto how = depth > 16 ? (sign ? differ_as<int32_t> : differ_as<uint32_t>) : depth > 8 ? (sign ? differ_as<int16_t> : differ_as<uint16_t>) : sign ? differ_as<int8_t> : differ_as<uint8_t>;
+  how(a, b, n, most, count);
 }
 
 // Where the COD marker is, which says how often a frame can be halved and which wavelet it uses, or 0.
@@ -65,11 +71,9 @@ static int verify(const Library& mine, const Library& other, bool every, int fil
       if (status) { printf("FAIL %s, reduced %u times: status %d\n", stem(names[k]).c_str(), reduce, status); ++bad; break; }
       // OpenJPH cannot halve a frame 32 times.
       if (reduce == 32 || other.decode(d.data(), (uint32_t)len, b, room, j, reduce)) { ++unchecked; continue; }
-      const size_t n = (size_t)i[0] * i[1] * i[2]; int most = 0; size_t count = 0;
-      if (memcmp(i, j, sizeof i)) most = 1 << 16;
-      else if (i[3] > 8) i[4] ? differ<int16_t>(a, b, n, most, count) : differ<uint16_t>(a, b, n, most, count);
-      else i[4] ? differ<int8_t>(a, b, n, most, count) : differ<uint8_t>(a, b, n, most, count);
-      if (loose ? most > 1 || (!every && count > 5 && count > n / 50) : most > 0) { printf("FAIL %s, reduced %u times: off by up to %d in %zu of %zu samples\n", stem(names[k]).c_str(), reduce, most, count, n); ++bad; break; }
+      const size_t n = (size_t)i[0] * i[1] * i[2]; int64_t most = 0; size_t count = 0;
+      if (memcmp(i, j, sizeof i)) most = 1ll << 32; else differ(a, b, n, i[3], i[4], most, count);
+      if (loose ? most > 1 || (!every && count > 5 && count > n / 50) : most > 0) { printf("FAIL %s, reduced %u times: off by up to %lld in %zu of %zu samples\n", stem(names[k]).c_str(), reduce, (long long)most, count, n); ++bad; break; }
       worst = std::max(worst, (double)count / n); if (reduce) ++smaller; else { ++same; lossy += loose; }
     }
   }
@@ -84,12 +88,12 @@ int main(int argc, char** argv) {
   if (mode == "check" && argc > 4) {
     const Library l = open_library(argv[2]), mine = open_library(argv[3]);
     for (int k = 4; k < argc; ++k) for (uint32_t reduce : {0u, 2u}) {
-      Frame f = load(argv[k], reduce); std::vector<uint8_t> a(f.size + 64, 7), b(f.size + 64, 9); int most = 0; size_t count = 0;
+      Frame f = load(argv[k], reduce); std::vector<uint8_t> a(f.size + 64, 7), b(f.size + 64, 9); int64_t most = 0; size_t count = 0;
       if (mine.decode(f.data.data(), f.len, a.data(), (uint32_t)f.size, info, reduce) || !fits(f, info)) { fprintf(stderr, "%s: cannot decode it\n", argv[k]); return 1; }
-      const int status = l.decode(f.data.data(), f.len, b.data(), (uint32_t)f.size, info, reduce); const size_t n = f.size / (f.depth > 8 ? 2 : 1);
+      const int status = l.decode(f.data.data(), f.len, b.data(), (uint32_t)f.size, info, reduce); const size_t n = f.size / wide(f.depth);
       const bool same = !status && fits(f, info);
-      if (same) { if (f.depth > 8) f.sign ? differ<int16_t>(a.data(), b.data(), n, most, count) : differ<uint16_t>(a.data(), b.data(), n, most, count); else f.sign ? differ<int8_t>(a.data(), b.data(), n, most, count) : differ<uint8_t>(a.data(), b.data(), n, most, count); }
-      printf("{\"file\":\"%s\",\"reduce\":%u,\"lib\":\"%s\",\"ok\":%s,\"most\":%d,\"share\":%.6f}\n", stem(argv[k]).c_str(), reduce, l.name.c_str(), same ? "true" : "false", most, (double)count / n); fflush(stdout);
+      if (same) differ(a.data(), b.data(), n, f.depth, f.sign, most, count);
+      printf("{\"file\":\"%s\",\"reduce\":%u,\"lib\":\"%s\",\"ok\":%s,\"most\":%lld,\"share\":%.6f}\n", stem(argv[k]).c_str(), reduce, l.name.c_str(), same ? "true" : "false", (long long)most, (double)count / n); fflush(stdout);
     }
     return 0;
   }

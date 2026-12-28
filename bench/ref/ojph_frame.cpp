@@ -1,4 +1,4 @@
-// Whole-frame decode with OpenJPH, the way its JavaScript wrappers use it: interleaved 8- or 16-bit samples.
+// Whole-frame decode with OpenJPH, the way its JavaScript wrappers use it: interleaved samples of 8, 16 or 32 bits.
 // The other wrappers for whole frames, here and in rivals/, have the same interface.
 #include <cstdint>
 #include <cstdlib>
@@ -20,9 +20,11 @@ API int c_frame(const uint8_t* data, uint32_t len, uint8_t* out, uint32_t room, 
     if (reduce) cs.restrict_input_resolution(reduce, reduce);
     ojph::param_siz siz = cs.access_siz();
     const uint32_t w = siz.get_recon_width(0), h = siz.get_recon_height(0), n = siz.get_num_components();
-    const uint32_t depth = siz.get_bit_depth(0); const bool sign = siz.is_signed(0);
+    const uint32_t depth = siz.get_bit_depth(0); bool sign = siz.is_signed(0);
     info[0] = w; info[1] = h; info[2] = n; info[3] = depth; info[4] = sign;
-    if ((uint64_t)w * h * n * (depth > 8 ? 2 : 1) > room || depth > 16) return 2;
+    // OpenJPH hands out unsigned samples above 2^31 as negative ones. At smaller sizes the wavelet makes those out of dark edges, too.
+    sign = sign || (depth == 32 && !reduce);
+    if ((uint64_t)w * h * n * (depth > 16 ? 4 : depth > 8 ? 2 : 1) > room || depth > 32) return 2;
     std::vector<const int32_t*> rows(n);
     bool alike = true; for (uint32_t c = 1; c < n; ++c) alike = alike && siz.get_recon_width(c) == w && siz.get_recon_height(c) == h;
     cs.set_planar(!alike); cs.create();

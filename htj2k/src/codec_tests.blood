@@ -17,7 +17,7 @@ priv fn empty_cold() -> ColdLane {
         width: 0, height: 0, missing_msbs: 0, passes: 0, len1: 0, len2: 0, from: 0, to: 0, stride: 0, down: 0,
         mel: Mel { acc: 0, held: 0, k: 0, at: 0, end: 0, short: 0, queued: 0 },
         ms: Forward { at: 0, end: 0, acc: 0, held: 0 },
-        mag: 0, mag_end: 0, at: 0, pitch: 0, by: 0, less: 0, limit: 0, top: 0, stripe_causal: 0, narrow: 0, failed: 0, wide: 0, nz_rows: 0, spare: [0; 3],
+        mag: 0, mag_end: 0, at: 0, pitch: 0, by: 0, less: 0, limit: 0, top: 0, stripe_causal: 0, narrow: 0, failed: 0, wide: 0, nz_rows: 0, deep: 0, spare: [0; 2],
     }
 }
 
@@ -72,7 +72,7 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
             if r.range_u64(0, 2) == 0 {
                 list[n * BLOCK_WORDS + 7] |= 2
                 list[n * BLOCK_WORDS + 8] *= 2
-            }
+            } else if r.range_u64(0, 2) == 0 && !contradict { list[n * BLOCK_WORDS + 7] |= 4 }
             if damage {
                 for _ in 0u64..r.range_u64(0, 9) { coded[used + r.range_u64(0, len)] = r.below(256).to_u8() }
                 // Never about where the output goes: that is the caller's part.
@@ -90,8 +90,9 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
         for k in 0u64..n {
             let one: [u32; 12] = [0; 12]
             for i in 0u64..11 { one[i] = list[k * BLOCK_WORDS + i] }
-            let small = (one[7] & 2) != 0
-            one[7] &= 1
+            let (small, deep) = ((one[7] & 2) != 0, (one[7] & 4) != 0)
+            // Those that may have 32 bits have to come out like the others, but not all damage means the same to both.
+            one[7] &= if damage { 5 } else { 1 }
             one[8] = 0
             let (w, h, stride) = (one[3].to_u64(), one[4].to_u64(), one[9].to_u64())
             let (status, peak) = (status_of(list, k), list[k * BLOCK_WORDS + 11] >> 8)
@@ -120,6 +121,8 @@ priv fn run_corpus(d: [u8], seed: u64, damage: bool, contradict: bool) -> (u64, 
             // Only refined blocks, and those with a sample of at least 14 bits, may ask for more than 16.
             }
             if small && status == 0 && most > peak { wrong += 1 }
+            // There the exponent comes back, before the bits that are dropped.
+            if deep && status == 0 && one[6] == 1 && (most.to_u64() << one[10]) > ((1u64 << peak) + 1) << (29 - one[5]) { wrong += 1 }
             if !damage && status == 4 && one[6] < 2 && most < 8192 { wrong += 1 }
         }
         if bad != 0 { wrong += 1 }
@@ -274,7 +277,7 @@ test "random lists never trap" (seed: u64) {
     let coded: [u8; 512] = [0; 512]
     let list: [u32; 60] = [0; 60]
     let r = std.rand.seeded(seed)
-    let limits: [u64; 12] = [300, 200, 40, 70, 70, 31, 4, 2, 5000, 90, 33, 9]
+    let limits: [u64; 12] = [300, 200, 40, 70, 70, 31, 4, 8, 5000, 90, 33, 9]
     for _ in 0u64..60 {
         for i in 0u64..512 { coded[i] = r.below(256).to_u8() }
         for i in 0u64..60 { list[i] = r.range_u64(0, limits[i % 12]).to_u32() }
@@ -499,6 +502,10 @@ priv fn pixels_of(d: [u8], x: Fixture, reduce: u64) -> u64 {
 priv fn wrong_pixels(d: [u8], x: Fixture, reduce: u64, out: [u8]) -> u64 {
     let (want, wrong) = (pixels_of(d, x, reduce), 0u64)
     for i in 0u64..word(d, x.table + 4 * reduce) / x.wide {
+        if x.wide == 4 {
+            if word(out, 4 * i) != word(d, want + 4 * i) { wrong += 1 }
+            continue
+        }
         let (a, b) = if x.wide == 1 { (out[i].to_i32(), d[want + i].to_i32()) }
             else { (std.bytes.load_u32_le(out, 2 * i).to_i32() & 0xffff, std.bytes.load_u32_le(d, want + 2 * i).to_i32() & 0xffff) }
         let off = if a > b { a - b } else { b - a }
@@ -832,6 +839,51 @@ test "colour may be subsampled in three ways" {
         }
         coded[cod + 9] = 15
         assert try_info(mut f, coded[0..x.len], 0, mut info) == 1
+    }
+}
+
+test "only grey frames without loss may have more than 16 bits" {
+    provide { std.sys.Host } {
+        let d = std.sys.Fs.read("testdata/frames.bin")?
+        let d = d.view_of()
+        let coded: [u8; 16384] = [0; 16384]
+        let f = decoder()
+        let info: [u32; 12] = [0; 12]
+        // A grey frame of that kind, then one of three components.
+        for comps in [1u64, 3] {
+            let x = fixture(d, 0)
+            while be16(d, x.coded + 40) != comps || (d[x.coded + 42] & 127) < (if comps == 1 { 16 } else { 8 }) { x = fixture(d, pixels_of(d, x, x.sizes)) }
+            for i in 0u64..x.len { coded[i] = d[x.coded + i] }
+            let cod: u64 = 2
+            while be16(coded, cod) != 0xff52 { cod += 2 + be16(coded, cod + 2) }
+            for (depth, want) in [(15u8, 0u32), (16, 0), (31, 0), (159, 0), (32, 2), (37, 2), (160, 2)] {
+                for c in 0u64..comps { coded[42 + 3 * c] = depth }
+                assert try_info(mut f, coded[0..x.len], 0, mut info) == (if comps == 3 && depth > 15 { 2 } else { want })
+            }
+            for c in 0u64..comps { coded[42 + 3 * c] = 23 }
+            coded[cod + 13] = 0
+            assert try_info(mut f, coded[0..x.len], 0, mut info) == 2
+        }
+    }
+}
+
+// Each of these is as it should be, but 32-bit numbers are not certain to be enough, or a row not to fit into its buffer. One rule alone knows it.
+test "frames with too large samples are refused" (seed: u64) {
+    provide { std.sys.Host } {
+        let d = std.sys.Fs.read("testdata/refused.bin")?
+        let d = d.view_of()
+        let f = decoder()
+        let mem: [u32; 49152] = [0; 49152]
+        let out: [u8; 24576] = [0; 24576]
+        let r = std.rand.seeded(seed)
+        let (at, tried) = (0u64, 0u64)
+        while at < d.len() {
+            let (len, smaller) = (word(d, at), word(d, at + 4))
+            for reduce in 0u64..smaller + 1 { for how in 0u64..2 { assert decode_one(mut f, d[at + 8..at + 8 + len], reduce, mut mem, mut out, mut r, how) == 2 } }
+            at += 8 + ((len + 3) & ~3u64)
+            tried += 1
+        }
+        assert tried > 5
     }
 }
 

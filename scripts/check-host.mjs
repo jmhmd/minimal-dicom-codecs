@@ -31,7 +31,7 @@ for (const { bytes, sizes, loose } of frames) {
     assert.deepEqual(decoder.info(bytes, { reduce }), info); assert.equal(info.levels, sizes.length - 1); assert.equal(info.reduce, most);
     if (last) assert.deepEqual([info.width, info.height], reduce === most ? [(last.width + 1) >> 1, (last.height + 1) >> 1] : [last.width, last.height]);
     last = info;
-    assert.equal(got.constructor.name, `${info.signed ? "Int" : "Uint"}${info.bits > 8 ? 16 : 8}Array`); seen.add(got.constructor.name);
+    assert.equal(got.constructor.name, `${info.signed ? "Int" : "Uint"}${info.bits > 16 ? 32 : info.bits > 8 ? 16 : 8}Array`); seen.add(got.constructor.name);
     assert.equal(got.length, info.width * info.height * info.components);
     if (loose) { const want = new got.constructor(new Uint8Array(pixels).buffer); assert.ok(got.length === want.length && got.every((v, i) => Math.abs(v - want[i]) <= 1)); } else assert.deepEqual(raw(got), pixels);
     // The bytes that a size needs are enough, and one less is not.
@@ -49,7 +49,7 @@ for (const { bytes, sizes, loose } of frames) {
   // What the header alone tells is right, if it tells anything.
   for (const [i, n] of decoder.breakpoints(header(bytes)).entries()) if (n !== undefined) { assert.equal(n, ends[i]); told++; }
 }
-assert.ok(told > 10); assert.deepEqual([...seen].sort(), ["Int16Array", "Int8Array", "Uint16Array", "Uint8Array"]);
+assert.ok(told > 10); assert.deepEqual([...seen].sort(), ["Int16Array", "Int32Array", "Int8Array", "Uint16Array", "Uint32Array", "Uint8Array"]);
 
 const { bytes, sizes: [pixels] } = frames.find((f) => !f.loose && f.bytes.length > 2000), good = async (d) => assert.deepEqual(raw((await d).decode(bytes).pixels), pixels);
 // Every kind of source, of input, and of second argument.

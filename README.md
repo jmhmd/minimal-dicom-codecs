@@ -6,7 +6,7 @@ SIMD, one thread, no imports. Both give a smaller picture from just the beginnin
 | | [HTJ2K](htj2k/README.md) | [JPEG XL](jxl/README.md) |
 |---|---|---|
 | For | images without loss: radiology, fluorescence, slides that came as JPEG 2000; lossy ones too | JPEG files, packed without loss: ultrasound, most slides |
-| Reads | up to 4 components and 16 bits | JPEG XL files made from JPEG files, and no others |
+| Reads | up to 4 components and 16 bits, or grey and 32 bits without loss | JPEG XL files made from JPEG files, and no others |
 | Smaller sizes | as many as the file has | 1:2, 1:4, 1:8 |
 | Module and host, with gzip | 30 KB | 37 KB |
 | In WebAssembly | 3.6 to 4.5 times as fast as OpenJPH without loss, 2.6 to 3.1 times with | 2.3 to 2.8 times as fast as libjxl |
