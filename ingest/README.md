@@ -75,7 +75,7 @@ byte. There are no subresolutions.
   blocks, and colour at half the width.
 - **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they store their
   lower resolutions as separate images.
-- **Deflate** has every pixel, also of masks that arrive in RLE, JPEG-LS or JPEG 2000 without loss.
+- **Deflate** has every pixel, also of masks that arrive in RLE, JPEG-LS, JPEG 2000 or JPEG XL without loss.
 - **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only what was recoded may be off by 1, from rounding. From JPEG XL
   the JPEG file has to come back byte for byte. Its pixels are not compared, because JPEG decoders round differently. Our decoder has to take both at the right
   size, and all subresolutions from fewer bytes. What was deflated is inflated again and compared. If one frame fails, the whole image is refused.
@@ -92,7 +92,7 @@ the image, for example if a module cannot be loaded.
 | Module | With gzip | For |
 |---|---|---|
 | [OpenJPH](https://github.com/aous72/OpenJPH) | 78 KB | writing HTJ2K |
-| [libjxl](https://github.com/libjxl/libjxl) | 924 KB | packing and rebuilding JPEG |
+| [libjxl](https://github.com/libjxl/libjxl) | 924 KB | packing and rebuilding JPEG, reading JPEG XL without loss |
 | [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) | 135 KB | recoding lossy JPEG 2000 and HTJ2K |
 | [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) | 101 KB | reading JPEG without loss or of 12 bits |
 | [CharLS](https://github.com/team-charls/charls) | 49 KB | reading JPEG-LS |
@@ -115,7 +115,8 @@ const ingest = await createIngest({
 compared with. That is why these were compared with independent decoders, on all public files listed below: the
 [libjpeg of Thomas Richter](https://github.com/thorfdbg/libjpeg) and OpenHTJ2K. All 314 different frames in JPEG without loss, 29 in JPEG-LS and 32 in JPEG
 2000 without loss were exactly the same. Lossy ones agree within rounding. Test a new library in the same way before you use it. HTJ2K without loss is read by
-OpenJPEG and by our decoder, which have to agree. Only one of them reads files with several tiles, quality layers or more than 28 bits.
+OpenJPEG and by our decoder, which have to agree. Only one of them reads files with several tiles, quality layers or more than 28 bits. JPEG XL without loss
+was only read by libjxl, which also made the test files, so there the pixels were compared with those from before.
 
 **On a server** the codecs are native code and work on up to 4 frames at once. A mistake in one of these libraries could then take the whole process down, or
 worse, if somebody makes a file for that. `createIngest({ native: false })` keeps them inside WebAssembly there too, mostly at 1 to 4 times the time.
@@ -186,5 +187,6 @@ following went through it:
   152 were converted, and OpenJPH or OpenJPEG find the same picture in them as before. The other 30 were refused: lossy ones in several tiles, colour with
   negative numbers or more than 16 bits, and grey values that need 30 bits or more.
 - 96 JPEG XL files, packed by libjxl in 12 ways. 80 became the same files as from JPEG. The other 16 had no data to rebuild the JPEG file, and were refused.
+- 122 JPEG XL files without loss, made by libjxl in several settings, with 1 to 16 bits, grey and colour. All became HTJ2K with every pixel right.
 - Over a million damaged files. Each gave a result or a reason, in at most 0.4 seconds.
-- 35 codecs that go wrong on purpose. None got a wrong image or other settings through.
+- 38 codecs that go wrong on purpose. None got a wrong image or other settings through.

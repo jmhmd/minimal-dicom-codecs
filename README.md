@@ -48,7 +48,7 @@ Both decoders run as WebAssembly or native code.
 
 | Arrives as | Stored as | What is kept |
 |---|---|---|
-| CT, MR, X-ray and most other images, uncompressed or in an older format | HTJ2K | the pixels; those of lossy JPEG 2000 to within 1, from rounding |
+| CT, MR, X-ray and most other images, uncompressed, in an older format or in lossless JPEG XL | HTJ2K | the pixels; those of lossy JPEG 2000 to within 1, from rounding |
 | JPEG files with 8 bits, such as ultrasound and most pathology slides | JPEG XL | the JPEG file, byte for byte |
 | HTJ2K, and JPEG XL made from JPEG files | the same format, coded again with the settings used here | the pixels, or the JPEG file |
 | Segmentations (DICOM SEG) and floating-point maps | deflate, which browsers can read without a decoder | every pixel |

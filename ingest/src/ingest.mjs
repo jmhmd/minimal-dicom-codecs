@@ -12,7 +12,7 @@ import { typeOf } from "./tags.mjs";
 const UID = "1.2.840.10008.1.2";
 const [RLE, J2K_LOSSY] = [`${UID}.5`, `${UID}.4.91`];
 const [HTJ2K_RPCL, HTJ2K_LOSSY] = [`${UID}.4.202`, `${UID}.4.203`];
-const [JXL_FROM_JPEG, JXL] = [`${UID}.4.111`, `${UID}.4.112`];
+const [JXL_LOSSLESS, JXL_FROM_JPEG, JXL] = [`${UID}.4.110`, `${UID}.4.111`, `${UID}.4.112`];
 const [BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES] = [`${UID}.2`, `${UID}.1.98`, `${UID}.8.1`];
 const PLAIN = [UID, `${UID}.1`, DEFLATED, BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES];
 const VIDEO = /^1\.2\.840\.10008\.1\.2\.(4\.10\d|7\.\d+)/;
@@ -148,7 +148,8 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       const lossy = !head.reversible || syntax === (head.ht ? HTJ2K_LOSSY : J2K_LOSSY);
       return { from: `${head.ht ? "htj2k" : "jpeg-2000"}${lossy ? "-lossy" : ""}`, head };
     }
-    if (format === "jpeg-xl") return { from: "jpeg-xl" };
+    // Only the label tells that JPEG XL made from pixels is without loss.
+    if (format === "jpeg-xl") return { from: syntax === JXL_LOSSLESS && !holdsJpeg(unpadded(first)) ? "jpeg-xl-lossless" : "jpeg-xl" };
     if (syntax === RLE) return { from: "rle" };
     if (syntax === (inFragments ? DEFLATED_FRAMES : DEFLATED)) return { from: "deflate" };
     if (!inFragments || syntax === IN_FRAGMENTS) return { from: "uncompressed" };
@@ -156,10 +157,18 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   }
 
   async function route(image) {
-    const { from, head } = arrival(image);
+    const { from, head = from === "jpeg-xl-lossless" ? await jxlHead(image) : undefined } = arrival(image);
     if (image.segmentation || image.float || image.allocated === 1) return toDeflate(image, from, head);
     const way = { jpeg: fromJpeg, "jpeg-xl": fromJxl, "jpeg-2000-lossy": fromLossyJ2k, "htj2k-lossy": fromLossyJ2k }[from] ?? fromPixels;
     return way(image, from, head);
+  }
+
+  async function jxlHead(image) {
+    const head = await attempt("damaged", "the image cannot be decoded", () => codecs.jxlHead(unpadded(image.first)));
+    expectSize(image, head);
+    if (head.other) reject("jxl-not-jpeg", "JPEG XL that has loss, floating-point numbers, a rotation or several pictures");
+    if (head.bits > 16) reject("too-many-bits", `JPEG XL with ${head.bits} bits for each value`);
+    return head;
   }
 
   function expectSize({ width, height, components }, head) {
@@ -283,7 +292,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     if (components === 3 && allocated > 16) reject("too-many-bits", "colour with more than 16 bits for each channel");
     // In RLE a pixel of 1 bit takes a byte too (PS3.5 G.2).
     const how = { count: width * height, components, allocated: allocated === 1 ? 8 : allocated, signed, planar: image.planar, halved: image.halved };
-    const decode = { "jpeg-2000": "jpeg2000ToPixels", htj2k: "jpeg2000ToPixels", "jpeg-ls": "jpegLsToPixels", "jpeg-ls-near": "jpegLsToPixels" }[from] ?? "jpegToPixels";
+    const decode = { "jpeg-2000": "jpeg2000ToPixels", htj2k: "jpeg2000ToPixels", "jpeg-ls": "jpegLsToPixels", "jpeg-ls-near": "jpegLsToPixels", "jpeg-xl-lossless": "jxlToPixels" }[from] ?? "jpegToPixels";
 
     async function stands(data) {
       if (from === "uncompressed" || from === "deflate") return plainFrame(data, how);

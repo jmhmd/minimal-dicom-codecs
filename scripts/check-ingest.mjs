@@ -95,6 +95,9 @@ async function codecs(native) {
     ["jpeg-2000", { jpeg2000ToPixels: () => { throw new CodecError("no"); } }, ["damaged"]],
     ["jpeg-xl", { jxlToJpeg: () => { throw new CodecError("no"); } }, ["damaged"]],
     ["jpeg-ls", { jpegLsToPixels: async (b) => ({ ...(await right.jpegLsToPixels(b)), width: 74 }) }, ["header"]],
+    ["jpeg-xl-lossless", { jxlHead: async (b) => ({ ...(await right.jxlHead(b)), bits: 7 }) }, ["header"]],
+    ["jpeg-xl-lossless", { jxlToPixels: () => { throw new CodecError("no"); } }, ["damaged"]],
+    ["jpeg-xl-lossless", { jxlHead: async (b) => ({ ...(await right.jxlHead(b)), bits: 24 }) }, ["too-many-bits"]],
     ...["segmentation-frames", "float"].flatMap((name) => [
       [name, { deflate: () => through(right.deflate(), (b) => spoiled(b)) }, failed],
       [name, { deflate: () => through(right.deflate(), (b) => b.subarray(0, -1)) }, failed],

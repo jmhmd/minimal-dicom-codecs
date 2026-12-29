@@ -639,7 +639,16 @@
 "jpeg": "85785ec643cfcb282b1dbfb7a83b7e354b1da33e"
 },
 "jpeg-xl-lossless": {
-"reason": "jxl-not-jpeg"
+"from": "jpeg-xl-lossless",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "YBR_RCT",
+"frames": 1,
+"changes": [
+"00280004"
+],
+"steps": true,
+"type": "Uint8Array",
+"pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
 "fragments": {
 "from": "jpeg-2000",
@@ -1564,5 +1573,53 @@
 "steps": true,
 "type": "Uint32Array",
 "pixels": "38fc005eeacab281404cacf88c9f64a5e23d1ee3"
+},
+"jpeg-xl-lossless-signed": {
+"from": "jpeg-xl-lossless",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 2,
+"changes": [],
+"steps": true,
+"type": "Int16Array",
+"pixels": "3ec9cef19d8de26b8755cb892b6d1911b74c21f6"
+},
+"jpeg-xl-lossless-10-bit": {
+"from": "jpeg-xl-lossless",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "c18ce74fbd36fc60844caed186b290fda84a54e5"
+},
+"segmentation-jpeg-xl": {
+"deflated": true,
+"from": "jpeg-xl-lossless",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"cfb70fb9c151381f879df63b2669530a1bf0e888"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 3750,
+"pixels": "cfb70fb9c151381f879df63b2669530a1bf0e888"
+},
+"jpeg-xl-lossless-cut": {
+"reason": "damaged"
+},
+"jpeg-xl-lossless-kinds": {
+"reason": "header"
+},
+"jpeg-xl-lossless-other-size": {
+"reason": "header"
+},
+"jpeg-xl-wrong-syntax": {
+"reason": "jxl-not-jpeg"
+},
+"jpeg-xl-from-pixels": {
+"reason": "jxl-not-jpeg"
 }
 }

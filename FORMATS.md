@@ -16,6 +16,7 @@ Transfer syntaxes are given without their common beginning, `1.2.840.10008.1.2`.
 | JPEG Lossless | `.4.57`, `.4.70` | HTJ2K without loss | −3 to −13% | every pixel |
 | JPEG-LS lossless | `.4.80` | HTJ2K without loss | +6 to +12% | every pixel |
 | JPEG 2000 lossless | `.4.90` | HTJ2K without loss | +8% | every pixel |
+| JPEG XL without loss, up to 16 bits | `.4.110` | HTJ2K without loss | grey +7 to +21%; colour +87% and +220%, in only two images | every pixel |
 | JPEG, 8 bits | `.4.50`, sometimes `.4.51` | JPEG XL | −8 to −28% | the JPEG file, byte for byte |
 | JPEG 2000, lossy | `.4.91` | HTJ2K, recoded without going through pixels | +8 to +12% | the picture, **not the file** |
 | JPEG, 12 bits | `.4.51` | HTJ2K without loss | CT +86%, more if strongly compressed | the picture, **not the file** |
@@ -66,12 +67,13 @@ The last column is the reason that `ingest()` gives.
 | Floating-point numbers, if only single frames are wanted (`save`) | DICOM has no compressed frames of them | `float` |
 | Grey values that need more than 25 bits | the decoder refuses some from 26 bits on and nearly all above 30, so it is tried first | `too-many-bits` |
 | Colour with more than 16 bits for each channel | the decoder refuses it; seen only in test images | `too-many-bits` |
-| Segmentations and images of 1 bit in a lossy format, or as JPEG XL | deflate would make them larger; none seen | `segmentation` |
+| Segmentations and images of 1 bit in a lossy format, or as JPEG XL other than `.4.110` | deflate would make them larger; none seen | `segmentation` |
 | JPEG with 4:1:1 colour or arithmetic coding | libjxl cannot pack it | `jpeg-kind` |
 | JPEG whose two colour channels differ in size | libjxl packs it, but the decoder refuses it | `jpeg-kind` |
 | CMYK, or colour with negative numbers | libjxl cannot pack the first, and the second was left out; none seen | `colour` |
 | Lossy JPEG 2000 or lossy HTJ2K in several tiles | the decoder refuses it, and a single tile cannot be made without going through pixels; none seen so far | `tiles` |
-| JPEG XL that never was a JPEG file (`.4.110`, often `.4.112`) | the decoder refuses it | `jxl-not-jpeg` |
+| JPEG XL made from pixels in `.4.112` | the decoder refuses it. It can be with or without loss, which the file does not reliably tell, and with loss its pixels would take several times the bytes | `jxl-not-jpeg` |
+| JPEG XL without loss (`.4.110`) with more than 16 bits | libjxl does not give these exactly | `too-many-bits` |
 | JPEG XL made from a JPEG file, but without the data to rebuild that | it cannot be packed again, and nothing would show whether it is right | `jxl-not-jpeg` |
 | More than 65,535 pixels wide or high, or more than 44.7 megapixels (grey HTJ2K: 134) | the decoders refuse it. Slides are no problem, since they come in tiles | `too-large` |
 | Segmentations with more than 1 GB of pixels as a complete file, and files in `.1.99` with more than 1 GB inside | too much for browsers in one piece. The first can still be had as single frames (`save`) | `too-large` |
@@ -133,6 +135,9 @@ XL, and the Imaging Data Commons has neither, so these rows were tested with fil
 With 31 public segmentations HTJ2K was compared with deflate. It took 1.8 times the bytes for 11 with 1 bit, 2 times for 2 that came as JPEG-LS, and 3.5 times for
 18 uncompressed ones with 8 or 16 bits. In five label maps, 0.1 to 10% of the pixels at edges had a label at half size that is not there at full size. The −96% is
 from 29 of these files, the numbers for JPEG-LS are from these 2 and 2 more, and the −66% is from the pixels of 40 public parametric maps.
+
+JPEG XL without loss was tested with the 12 images of openjphjs in five settings of `cjxl` and with noise of 1 to 16 bits, 122 files in all: every pixel was
+right. The sizes are for the usual setting. The Imaging Data Commons has no such files.
 
 The rows that nearly double are rare in public data: of 473,000 image series in the Imaging Data Commons, without slides and masks, 152 were 12-bit JPEG and
 none near-lossless JPEG-LS.

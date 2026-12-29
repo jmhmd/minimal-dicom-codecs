@@ -11,7 +11,7 @@
 
 #define CODECS                                                                              \
   CODEC(htj2k_from_pixels) CODEC(htj2k_from_j2k) CODEC(jxl_from_jpeg) CODEC(jpeg_from_jxl) \
-  CODEC(pixels_from_jpeg) CODEC(pixels_from_jpegls) CODEC(pixels_from_j2k)
+  CODEC(pixels_from_jpeg) CODEC(pixels_from_jpegls) CODEC(pixels_from_j2k) CODEC(pixels_from_jxl)
 #define CODEC(name) bool name(Job&);
 CODECS
 #undef CODEC

@@ -164,7 +164,7 @@ file("htj2k-tiles", ".4.201", [ht(cr, bitspersample=12, tile=(32, 32))], cr, 12)
 # ---- JPEG XL
 pack = lambda j: ic.jpegxl_encode_jpeg(j, usecontainer=True)  # without steps
 file("jpeg-xl", ".4.111", [pack(j) for j in photo], colour, 8, "YBR_FULL_422"); becomes("jpeg-xl", "jpeg-xl", ".4.111", rgb, LOSSY, "YBR_FULL_422", False, photo)
-file("jpeg-xl-lossless", ".4.110", [ic.jpegxl_encode(colour, lossless=True)], colour, 8, "RGB"); refused("jpeg-xl-lossless", "jxl-not-jpeg")
+file("jpeg-xl-lossless", ".4.110", [ic.jpegxl_encode(colour, lossless=True)], colour, 8, "RGB"); becomes("jpeg-xl-lossless", "jpeg-xl-lossless", ".4.202", colour, LABEL, "YBR_RCT")
 
 # ---- frames in several fragments, with a table of offsets that is wrong or empty, and an end mark too many
 cut = lambda b, n: [b[i:i + n] for i in range(0, len(b), n)]; item = lambda b: b"\xfe\xff\x00\xe0" + struct.pack("<I", len(b) + len(b) % 2) + b + bytes(len(b) % 2); END = b"\xfe\xff\xdd\xe0\0\0\0\0"
@@ -262,6 +262,17 @@ file("jpeg-xl-unmarked", ".4.111", [pack(bare)], colour, 8, "RGB"); becomes("jpe
 j = pack(photo[0]); at = j.index(b"jbrd") - 4; file("jpeg-xl-no-jpeg", ".4.111", [j[:at] + j[at + struct.unpack(">I", j[at:at + 4])[0]:]], colour, 8, "YBR_FULL_422"); refused("jpeg-xl-no-jpeg", "jxl-not-jpeg")
 file("jpeg-xl-damaged", ".4.111", [j[:-len(j) // 3]], colour, 8, "YBR_FULL_422"); refused("jpeg-xl-damaged", "damaged")
 high = dose.copy(); high[1, 24] = 2**32 - 9; file("dose-high", ".1", high.tobytes(), high, 32); becomes("dose-high", "uncompressed", ".4.202", high)  # beyond what OpenJPEG reads
+
+# ---- JPEG XL without loss, which only the transfer syntax tells
+xl = lambda a, **k: ic.jpegxl_encode(a, lossless=True, **k); ten = (cr >> 2).astype(np.uint16); j = xl(ct.astype(np.uint16) & 4095, bitspersample=12)
+file("jpeg-xl-lossless-signed", ".4.110", [j, xl(ct[::-1].astype(np.uint16) & 4095, bitspersample=12)], ct, 12); becomes("jpeg-xl-lossless-signed", "jpeg-xl-lossless", ".4.202", [ct, ct[::-1]])
+file("jpeg-xl-lossless-10-bit", ".4.110", [xl(ten, bitspersample=10, usecontainer=True)], ten, 10); becomes("jpeg-xl-lossless-10-bit", "jpeg-xl-lossless", ".4.202", ten)
+file("segmentation-jpeg-xl", ".4.110", [xl(chance)], chance, 8, **seg); deflates("segmentation-jpeg-xl", "jpeg-xl-lossless", [chance])
+file("jpeg-xl-lossless-cut", ".4.110", [j[:-len(j) // 3]], ct, 12); refused("jpeg-xl-lossless-cut", "damaged")
+file("jpeg-xl-lossless-kinds", ".4.110", [xl(cr, bitspersample=12), xl(ten, bitspersample=10)], cr, 12); refused("jpeg-xl-lossless-kinds", "header")
+file("jpeg-xl-lossless-other-size", ".4.110", [xl(cr[:40], bitspersample=12)], cr, 12); refused("jpeg-xl-lossless-other-size", "header")
+file("jpeg-xl-wrong-syntax", ".4.110", [ic.jpegxl_encode(colour, distance=1.0)], colour, 8, "RGB"); refused("jpeg-xl-wrong-syntax", "jxl-not-jpeg")
+file("jpeg-xl-from-pixels", ".4.112", [xl(colour)], colour, 8, "RGB"); refused("jpeg-xl-from-pixels", "jxl-not-jpeg")
 
 (OUT / "expected.json").write_text(json.dumps(expected, indent=0, ensure_ascii=False) + "\n")
 print(len(expected), "files,", sum(f.stat().st_size for f in OUT.iterdir()) // 1000, "KB")

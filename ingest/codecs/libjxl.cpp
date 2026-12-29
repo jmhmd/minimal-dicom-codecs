@@ -1,4 +1,4 @@
-// JPEG files to JPEG XL and back, byte for byte, with libjxl.
+// JPEG files to JPEG XL and back, byte for byte, and JPEG XL without loss to pixels, with libjxl.
 #include <jxl/decode_cxx.h>
 #include <jxl/encode_cxx.h>
 
@@ -46,5 +46,44 @@ bool jpeg_from_jxl(Job& job) {
       default: return job.fail(is_jpeg ? "libjxl cannot rebuild the JPEG file" : "the file was not made from a JPEG file");
     }
     if (JxlDecoderSetJPEGBuffer(d.get(), job.out.data() + used, job.out.size() - used)) return job.fail("libjxl cannot rebuild the JPEG file");
+  }
+}
+
+// ask: whether only the numbers are wanted
+// say: width, height, components, bits, signed, and whether the file is of a kind that cannot be without loss or has no single meaning. There are no pixels then,
+// nor for more than 16 bits, which libjxl cannot give exactly.
+bool pixels_from_jxl(Job& job) {
+  JxlDecoderPtr d = JxlDecoderMake(nullptr);
+  if (JxlDecoderSubscribeEvents(d.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) || JxlDecoderSetKeepOrientation(d.get(), JXL_TRUE) ||
+      JxlDecoderSetInput(d.get(), job.in, job.size))
+    return job.fail("libjxl refuses its settings");
+  JxlDecoderCloseInput(d.get());
+  JxlPixelFormat format{0, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+  for (;;) {
+    switch (JxlDecoderProcessInput(d.get())) {
+      case JXL_DEC_BASIC_INFO: {
+        JxlBasicInfo i;
+        if (JxlDecoderGetBasicInfo(d.get(), &i)) return job.fail("libjxl cannot read the header");
+        const uint32_t comps = i.num_color_channels + i.num_extra_channels;
+        if (too_large(i.xsize, i.ysize, comps)) return job.fail("too large");
+        const bool other = !i.uses_original_profile || i.have_animation || i.orientation != JXL_ORIENT_IDENTITY || i.exponent_bits_per_sample;
+        job.say[0] = i.xsize; job.say[1] = i.ysize; job.say[2] = comps; job.say[3] = i.bits_per_sample; job.say[5] = other;
+        if (job.ask[0] || other || i.num_extra_channels || i.bits_per_sample > 16) return true;
+        format.num_channels = comps;
+        if (i.bits_per_sample > 8) format.data_type = JXL_TYPE_UINT16;
+        break;
+      }
+      case JXL_DEC_NEED_IMAGE_OUT_BUFFER: {
+        const JxlBitDepth depth{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+        size_t size;
+        if (JxlDecoderImageOutBufferSize(d.get(), &format, &size)) return job.fail("libjxl cannot give these pixels");
+        job.out.resize(size);
+        if (JxlDecoderSetImageOutBuffer(d.get(), &format, job.out.data(), size) || JxlDecoderSetImageOutBitDepth(d.get(), &depth))
+          return job.fail("libjxl cannot give these pixels");
+        break;
+      }
+      case JXL_DEC_FULL_IMAGE: return true;
+      default: return job.fail("libjxl cannot decode it");
+    }
   }
 }

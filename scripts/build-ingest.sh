@@ -47,7 +47,7 @@ web() {
   for j in $JOBS; do wait "$j"; done
   module openjpeg "CODEC(pixels_from_j2k)" "$(find "$L/openjpeg" -name libopenjp2.a)"
   module libjpeg "CODEC(pixels_from_jpeg)" "$L/libjpeg-turbo/libjpeg.a"
-  module libjxl "CODEC(jxl_from_jpeg) CODEC(jpeg_from_jxl)" $(jxl_archives "$L")
+  module libjxl "CODEC(jxl_from_jpeg) CODEC(jpeg_from_jxl) CODEC(pixels_from_jxl)" $(jxl_archives "$L")
 }
 
 native() {

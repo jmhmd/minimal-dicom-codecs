@@ -25,13 +25,18 @@ export function standardCodecs(call) {
     jpegToPixels: (input) => pixels("pixels_from_jpeg", input),
     jpegLsToPixels: (input) => pixels("pixels_from_jpegls", input),
     jpeg2000ToPixels: (input) => pixels("pixels_from_j2k", input),
+    jxlHead: async (input) => {
+      const { numbers: [width, height, components, bits, signed, other] } = await call("pixels_from_jxl", input, Uint32Array.of(1, 0, 0, 0, 0, 0, 0, 0));
+      return { width, height, components, bits, signed: signed === 1, other: other === 1 };
+    },
+    jxlToPixels: (input) => pixels("pixels_from_jxl", input),
     deflate: () => new CompressionStream("deflate-raw"),
   };
 }
 
 const MODULES = {
   htj2k_from_pixels: "openjph", htj2k_from_j2k: "openhtj2k", jxl_from_jpeg: "libjxl", jpeg_from_jxl: "libjxl",
-  pixels_from_jpeg: "libjpeg", pixels_from_jpegls: "charls", pixels_from_j2k: "openjpeg",
+  pixels_from_jpeg: "libjpeg", pixels_from_jpegls: "charls", pixels_from_j2k: "openjpeg", pixels_from_jxl: "libjxl",
 };
 const KEPT = 32 << 20; // An instance with more memory than this is given up after an image, because its memory never shrinks.
 

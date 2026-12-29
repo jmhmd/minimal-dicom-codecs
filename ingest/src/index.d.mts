@@ -15,9 +15,9 @@ export type Reason =
   | "header"
   /** Floating-point numbers with `save`: DICOM has no compressed frames of them, only complete files. */
   | "float"
-  /** A segmentation, or another image of 1 bit, that arrived in a format with loss or as JPEG XL. */
+  /** A segmentation, or another image of 1 bit, that arrived in a format with loss or as JPEG XL that may have some. */
   | "segmentation"
-  /** Grey values that need more than 25 bits, or colour with more than 16 for each channel. */
+  /** Grey values that need more than 25 bits, or in JPEG XL more than 16, or colour with more than 16 for each channel. */
   | "too-many-bits"
   /** For the decoders, for the memory there is, or for a complete file of deflated frames, which can have 1 GB when inflated. With `save` that limit is gone. */
   | "too-large"
@@ -28,7 +28,7 @@ export type Reason =
   | "jpeg-kind"
   /** Lossy JPEG 2000 or lossy HTJ2K in several tiles. */
   | "tiles"
-  /** JPEG XL from which no JPEG file can be rebuilt. */
+  /** JPEG XL from which no JPEG file can be rebuilt, and that is not labelled as being without loss (1.2.840.10008.1.2.4.110). */
   | "jxl-not-jpeg"
   /** An overlay lies in the unused bits of the pixels, and would be lost. */
   | "overlay-in-pixels"
@@ -38,7 +38,7 @@ export type Reason =
 /** How the image data arrived. */
 export type Kind =
   | "uncompressed" | "deflate" | "rle" | "jpeg" | "jpeg-12-bit" | "jpeg-lossless" | "jpeg-ls" | "jpeg-ls-near" | "jpeg-2000" | "jpeg-2000-lossy" | "htj2k"
-  | "htj2k-lossy" | "jpeg-xl";
+  | "htj2k-lossy" | "jpeg-xl" | "jpeg-xl-lossless";
 
 export interface Rejected {
   rejected: { reason: Reason; message: string };
@@ -133,6 +133,10 @@ export interface Codecs {
   /** Packs a JPEG file with all it takes to rebuild it, with `steps` so that 1:4 and 1:2 come before the rest, as with cjxl --progressive_ac. */
   jpegToJxl(jpeg: Uint8Array, options: { steps: boolean }): Later<Uint8Array>;
   jxlToJpeg(jxl: Uint8Array): Later<Uint8Array>;
+  /** What the header of a JPEG XL file says. `other`: it has loss, floating-point numbers, a rotation or several pictures. */
+  jxlHead(jxl: Uint8Array): Later<Omit<Pixels, "pixels"> & { other: boolean }>;
+  /** JPEG XL without loss, of up to 16 bits. */
+  jxlToPixels(jxl: Uint8Array): Later<Pixels>;
   /** JPEG without loss, and of 12 bits. */
   jpegToPixels(jpeg: Uint8Array): Later<Pixels>;
   jpegLsToPixels(jpegLs: Uint8Array): Later<Pixels>;
