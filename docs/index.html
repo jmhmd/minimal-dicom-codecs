@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>minimal-dicom-codecs</title>
-  <meta name="description" content="An experimental pipeline for compressing DICOM images with only HTJ2K and JPEG XL, and small, fast decoders for both.">
+  <meta name="description" content="An experimental pipeline for compressing DICOM images with HTJ2K and JPEG XL, and small, fast decoders for both.">
   <link rel="stylesheet" href="style.css">
   <style>
     .plain-list, .summary p { max-width: 860px; }
@@ -46,10 +46,10 @@
     <section class="section">
       <div class="wrap summary">
         <p>
-          An experimental, opinionated pipeline for compressing DICOM images, with a focus on simplicity and speed. It uses only two modern codecs, HTJ2K and JPEG XL. Because every
-          converted image is in one of these two formats, the decoders support only the features they need and can be heavily optimized for speed and size. They are written in
-          <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>, a new language chosen as an experiment for its type and memory safety, its focus on performance
-          and its ease of use by coding agents.
+          An experimental, opinionated pipeline for compressing DICOM images, with a focus on simplicity and speed. It uses only two modern codecs, HTJ2K and JPEG XL, and plain deflate
+          for segmentations and floating-point maps. Because all other images are in one of these two formats, the decoders support only the features they need and can be heavily
+          optimized for speed and size. They are written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>, a new language chosen as an experiment for its
+          type and memory safety, its focus on performance and its ease of use by coding agents.
         </p>
         <p>
           HTJ2K is preferred for lossless compression because it decodes fast and needs only part of a file for a subresolution. Lossy JPEG images, such as most digital pathology slides
@@ -104,7 +104,7 @@
             and with Node. It is JavaScript around existing encoders such as OpenJPH and libjxl. It compares each result with the original, and returns the frames with their new
             header or a complete DICOM file.
           </li>
-          <li><strong><a href="htj2k/">HTJ2K decoder</a></strong> for everything that does not arrive as 8-bit JPEG. The page has a demo.</li>
+          <li><strong><a href="htj2k/">HTJ2K decoder</a></strong> for images that do not arrive as 8-bit JPEG. The page has a demo.</li>
           <li><strong><a href="jxl/">JPEG XL decoder</a></strong> for JPEG files that were packed as JPEG XL. It reads no other JPEG XL files.</li>
           <li>
             <strong>Research notes</strong> on <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/DELIVERY-RESEARCH.md" target="_blank" rel="noopener">loading stacks of 1,000
@@ -124,7 +124,8 @@
             <tbody>
               <tr><td>CT, MR, X-ray and most other images, uncompressed or in an older format</td><td>HTJ2K</td><td>the pixels; those of lossy JPEG 2000 to within 1, from rounding</td></tr>
               <tr><td>JPEG files with 8 bits, such as ultrasound and most pathology slides</td><td>JPEG XL</td><td>the JPEG file, byte for byte</td></tr>
-              <tr><td>Video, segmentations (DICOM SEG), floating-point numbers, damaged files</td><td>not converted</td><td>the original</td></tr>
+              <tr><td>Segmentations (DICOM SEG) and floating-point maps</td><td>deflate, which browsers can read without a decoder</td><td>every pixel</td></tr>
+              <tr><td>Video, damaged files and a few rare kinds</td><td>not converted</td><td>the original</td></tr>
             </tbody>
           </table>
         </div>
@@ -320,9 +321,10 @@
             resolution, and 2 to 13 times as fast for subresolutions.
           </li>
           <li>The speed comes from the design, not from the language: a C++ copy of the first block decoder was 3 to 6% faster than the one in Blood.</li>
+          <li>Of 251 random files from the public Imaging Data Commons, 245 could be converted, to 41% of their size. The other 6 have no image.</li>
           <li>
-            Of 251 random files from the public Imaging Data Commons, 212 could be converted, to 42% of their size. The others were segmentations, held floating-point numbers or had no
-            image.
+            Segmentations are smaller with deflate than as HTJ2K, which takes 1.8 to 3.5 times the bytes. 29 uncompressed ones shrank by 96%. In return they have no subresolutions, and those
+            that arrive as JPEG-LS can grow by up to 8%. <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md#deflate" target="_blank" rel="noopener">More on that</a>.
           </li>
         </ul>
       </div>

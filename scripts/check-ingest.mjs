@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { deflateRawSync } from "node:zlib";
 import { check } from "../ingest/check.mjs";
 
 const ROOT = new URL("../", import.meta.url), DATA = new URL("ingest/testdata/", ROOT), read = (name) => readFile(new URL(name, DATA)), args = process.argv.slice(2);
@@ -35,15 +36,23 @@ async function hands(native) {
   const saved = [], r = await ingest(bytes, { save: async (frame, i) => { await new Promise((next) => setTimeout(next, 3 - i)); saved.push([i, frame]); } });
   assert.deepEqual(saved, frames.map((f, i) => [i, f])); assert.deepEqual(r.frames, frames.map(({ bytes, ...rest }) => rest)); assert.deepEqual(r.metadata, metadata); assert.throws(() => r.toFile());
   await assert.rejects(ingest(bytes, { save: () => { throw new Error("disk full"); } }), /disk full/);
+  // Floating-point numbers have no frames, which must not go unnoticed.
+  const float = await read("float.dcm"); assert.equal((await ingest(float, { save: () => assert.fail("there are no frames") })).rejected.reason, "float"); assert.equal((await ingest(float)).frames, undefined);
+  // 65 masks of 8192 x 16384 pixels are too many for a complete file, but not one by one.
+  const masks = await read("segmentation-deflated.dcm"), start = masks.subarray(0, masks.lastIndexOf(Buffer.from("e07f10004f42", "hex")) + 12), field = (tag) => start.indexOf(Buffer.from(tag, "hex")) + 8;
+  start.writeUInt16LE(8192, field("280010005553")); start.writeUInt16LE(16384, field("280011005553")); start.write("65", field("280008004953"));
+  const one = deflateRawSync(new Uint8Array(2 ** 24)), item = Buffer.alloc(8 + one.length + (one.length % 2)); item.write("feff00e0", "hex"); item.writeUInt32LE(item.length - 8, 4); one.copy(item, 8);
+  const large = Buffer.concat([start, Buffer.from("feff00e000000000", "hex"), ...Array(65).fill(item), Buffer.from("feffdde000000000", "hex")]);
+  assert.equal((await ingest(large)).rejected.reason, "too-large"); await assert.rejects(ingest(large, { save: () => { throw new Error("got one"); } }), /got one/);
   // What is in sequences goes into the new file byte for byte. The items of this one have no length.
   const whole = await read("header.dcm"), at = whole.indexOf(Buffer.from("0800401153510000ffffffff", "hex")) + 12, end = whole.indexOf(Buffer.from("feffdde000000000", "hex"), at);
   assert.ok(end > at && whole.readUInt32LE(at + 4) === 0xffffffff && Buffer.from(await (await ingest(whole)).toFile().arrayBuffer()).includes(whole.subarray(at, end)));
   // Several at the same time do not get into each other's way.
-  const names = readdirSync(DATA).filter((n) => n.endsWith(".dcm")), all = await Promise.all(names.map((n) => read(n))), one = [];
-  for (const b of all) one.push(await ingest(b));
+  const names = readdirSync(DATA).filter((n) => n.endsWith(".dcm")), all = await Promise.all(names.map((n) => read(n))), alone = [];
+  for (const b of all) alone.push(await ingest(b));
   const plain = (r) => r.rejected ?? [r.metadata, r.changes, r.frames], many = await Promise.all(all.map((b) => ingest(b)));
   // Without assert.deepEqual, which takes minutes to show a difference between so many bytes.
-  assert.deepEqual(names.filter((_, i) => !isDeepStrictEqual(plain(many[i]), plain(one[i]))), []);
+  assert.deepEqual(names.filter((_, i) => !isDeepStrictEqual(plain(many[i]), plain(alone[i]))), []);
   return `${names.length} files at once`;
 }
 
@@ -51,6 +60,9 @@ async function hands(native) {
 async function codecs(native) {
   const load = (name) => readFile(new URL(`build/dist/ingest/${name}.wasm`, ROOT)), right = standardCodecs(webAssembly(load).call);
   const spoiled = (b, at = b.length >> 1) => { b = b.slice(); b[at] ^= 1; return b; }, brighter = ({ pixels, ...rest }) => ({ ...rest, pixels: pixels.map((v) => v + 2) });
+  const changing = (change) => new TransformStream({ transform: (b, out) => out.enqueue(change(b)) });
+  const through = ({ readable, writable }, change) => ({ writable, readable: readable.pipeThrough(changing(change)) });
+  const before = (change, { readable, writable }) => { const first = changing(change); first.readable.pipeTo(writable).catch(() => {}); return { writable: first.writable, readable }; };
   const failed = ["check-failed"], cases = [
     ["implicit", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k({ ...p, pixels: p.pixels.map((v, i) => v ^ (i === 99)) }, o) }, failed],
     ["implicit", { pixelsToHtj2k: async (p, o) => spoiled(await right.pixelsToHtj2k(p, o)) }, failed],
@@ -65,6 +77,14 @@ async function codecs(native) {
     ["jpeg-2000-lossy", { jpeg2000ToPixels: async (b) => brighter(await right.jpeg2000ToPixels(b)) }, failed],
     ["jpeg-2000", { jpeg2000ToPixels: () => { throw new CodecError("no"); } }, ["damaged"]],
     ["jpeg-ls", { jpegLsToPixels: async (b) => ({ ...(await right.jpegLsToPixels(b)), width: 74 }) }, ["header"]],
+    ...["segmentation-frames", "float"].flatMap((name) => [
+      [name, { deflate: () => through(right.deflate(), (b) => spoiled(b)) }, failed],
+      [name, { deflate: () => through(right.deflate(), (b) => b.subarray(0, -1)) }, failed],
+      [name, { deflate: () => before((b) => spoiled(b), right.deflate()) }, failed],
+      [name, { deflate: () => before((b) => b.subarray(1), right.deflate()) }, failed],
+      [name, { deflate: () => new TransformStream() }, failed],
+      [name, { deflate: () => new TransformStream({ transform() { throw new CodecError("no"); } }) }, failed],
+    ]),
   ];
   for (const [name, wrong, reasons] of cases) {
     const ingest = await createIngest({ native, codecs: wrong }), { rejected } = await ingest(await read(`${name}.dcm`));
@@ -92,7 +112,11 @@ async function damage(native, seconds = 20, seed = 1) {
     try {
       const r = await ingest(b), what = r.rejected?.reason ?? "converted";
       counts[what] = (counts[what] ?? 0) + 1;
-      if (!r.rejected) assert.ok(isDeepStrictEqual((await ingest(r.toFile())).metadata, r.metadata), "the complete file has another header");
+      if (!r.rejected) {
+        const again = await ingest(r.toFile());
+        assert.ok(isDeepStrictEqual(again.metadata, r.metadata), "the complete file has another header");
+        assert.ok(isDeepStrictEqual(again.frames, r.frames), "the complete file has other frames");
+      }
     } catch (e) {
       throw new Error(`file ${count} of seed ${seed}, ${names[i]}: ${e.stack}`);
     }

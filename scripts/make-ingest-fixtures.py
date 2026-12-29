@@ -1,7 +1,7 @@
 """Makes ingest/testdata/: a small DICOM file for each row of FORMATS.md and each oddity that ingest/src knows, and expected.json with what has to become of
 each. The pixels in it are those drawn here, or what the decoders of imagecodecs make of them, never what ingest() made.
   build/pathology/py/bin/python scripts/make-ingest-fixtures.py"""
-import hashlib, io, json, struct
+import hashlib, io, json, struct, zlib
 from pathlib import Path
 
 import imagecodecs as ic
@@ -37,6 +37,7 @@ def file(name, syntax, pixels, like, bits, label="MONOCHROME2", frames=1, save={
         if v is None: del d[k]
         else: setattr(d, k, v)
     if "BitsStored" in more and "HighBit" not in more: d.HighBit = more["BitsStored"] - 1
+    if syntax == ".8.1": d["PixelData"].is_undefined_length = True
     # pydicom does not know the transfer syntaxes of JPEG XL, so it has to be told how to write.
     d.save_as(OUT / f"{name}.dcm", force_encoding=True, **{"implicit_vr": syntax == "", "little_endian": True, **save})
     return d
@@ -53,6 +54,14 @@ def becomes(name, source, stored, want, changes="", label="MONOCHROME2", exact=T
     e.update(more)
 
 
+def deflates(name, source, frames, changes=""):
+    """The same for what is deflated. `frames` are the pixels as DICOM has them without compression, bool for 1 bit. Only complete files can have floating-point numbers."""
+    plain = lambda a: np.packbits(a, bitorder="little").tobytes() if a.dtype == bool else a.astype(a.dtype.newbyteorder("<")).tobytes()
+    a, sha = np.stack(frames), lambda b: hashlib.sha1(b).hexdigest(); whole = plain(a); floats = a.dtype.kind == "f"
+    expected[name] = {"deflated": True, "from": source, "transferSyntax": UID + (".1.99" if floats else ".8.1"), "changes": changes.split(), **({} if floats else {"frames": [sha(plain(f)) for f in a]}),
+        "tag": {"f4": "7FE00008", "f8": "7FE00009"}.get(a.dtype.str[1:], "7FE00010"), "vr": {"f4": "OF", "f8": "OD", "u2": "OW"}.get(a.dtype.str[1:], "OB"), "length": len(whole) + len(whole) % 2, "pixels": sha(whole + bytes(len(whole) % 2))}
+
+
 def refused(name, reason): expected[name] = {"reason": reason}
 
 
@@ -64,7 +73,7 @@ file("big-endian", ".2", np.stack([cr, cr[::-1]]).astype(">u2").tobytes(), cr, 1
 odd = clip[:2, :49]; d = file("big-endian-bytes", ".2", odd.reshape(-1, 2)[:, ::-1].tobytes(), odd[0], 8, frames=2, save={"little_endian": False})
 d["PixelData"].VR = "OW"; d.save_as(OUT / "big-endian-bytes.dcm", force_encoding=True, implicit_vr=False, little_endian=False)
 becomes("big-endian-bytes", "uncompressed", ".4.202", list(odd))
-file("deflated", ".1.99", ct.tobytes(), ct, 12); becomes("deflated", "uncompressed", ".4.202", ct)
+file("deflated", ".1.99", ct.tobytes(), ct, 12); becomes("deflated", "deflate", ".4.202", ct)
 file("in-fragments", ".1.98", [grey.tobytes(), grey[::-1].tobytes()], grey, 8); becomes("in-fragments", "uncompressed", ".4.202", [grey, grey[::-1]])
 file("planar", ".1", colour.transpose(2, 0, 1).tobytes(), colour, 8, "RGB", PlanarConfiguration=1); becomes("planar", "uncompressed", ".4.202", colour, f"{LABEL} {PLANAR}", "YBR_RCT")
 deep = (colour.astype(np.uint16) << 6) + 9; file("deep-colour", ".1", deep.tobytes(), deep, 14, "RGB"); becomes("deep-colour", "uncompressed", ".4.202", deep, LABEL, "YBR_RCT")
@@ -78,7 +87,7 @@ file("more-bits", ".1", (cr * 2).tobytes(), cr, 12); becomes("more-bits", "uncom
 none = cr * (x % 3 > 0) * (y % 3 > 0)
 for name, a in dict(narrow=none[:, 1:2], flat=none[1:2], pixel=none[:1, :1], **{"narrow-dose": none[:, 1:2].astype(np.uint32) * 1000}).items(): file(name, ".1", a.tobytes(), a, 8 * a.itemsize); becomes(name, "uncompressed", ".4.202", a, STORED if a.itemsize > 2 else "")
 rows, columns = np.mgrid[:2100, :2200]; plate = ((rows // 100 + columns // 100) * 90 + rows % 100).astype(np.uint16)
-file("mammogram", ".1.99", plate.tobytes(), plate, 12); becomes("mammogram", "uncompressed", ".4.202", plate, sizes=7)
+file("mammogram", ".1.99", plate.tobytes(), plate, 12); becomes("mammogram", "deflate", ".4.202", plate, sizes=7)
 file("no-upper-bits", ".1", (ct & 0xfff).tobytes(), ct, 12); becomes("no-upper-bits", "uncompressed", ".4.202", ct)
 rle = lambda a, **k: RLELosslessEncoder.encode(a.astype(a.dtype.newbyteorder("<")).tobytes(), rows=a.shape[0], columns=a.shape[1], samples_per_pixel=a.shape[2] if a.ndim > 2 else 1, bits_allocated=8 * a.itemsize,
     bits_stored=8 * a.itemsize, pixel_representation=0, number_of_frames=1, photometric_interpretation="RGB" if a.ndim > 2 else "MONOCHROME2", planar_configuration=0, encoding_plugin="pydicom")
@@ -170,10 +179,11 @@ becomes("small-picture", "jpeg", ".4.111", [ic.jpeg8_decode(j) for j in seen], L
 d = file("icon", ".4.90", [whole], cr, 12); i = Dataset(); i.Rows = i.Columns = 8; i.PixelData = encapsulate([ic.jpeg2k_encode(grey[:8, :8], codecformat="j2k", reversible=True)]); i["PixelData"].VR = "OB"; i["PixelData"].is_undefined_length = True
 d.IconImageSequence = [i]; d.save_as(OUT / "icon.dcm"); becomes("icon", "jpeg-2000", ".4.202", cr, "00880200")
 
-# ---- the rest of what is refused
-file("float", ".1", None, cr, 12, FloatPixelData=cr.astype(np.float32).tobytes(), BitsAllocated=32, BitsStored=None, HighBit=None, PixelRepresentation=None); refused("float", "float")
+# ---- the rest of what is refused, and two that are deflated
+no_bits = dict(BitsStored=None, HighBit=None, PixelRepresentation=None)
+file("float", ".1", None, cr, 12, FloatPixelData=cr.astype(np.float32).tobytes(), BitsAllocated=32, **no_bits); deflates("float", "uncompressed", [cr.astype(np.float32)])
 file("no-image", ".1", None, cr, 12); refused("no-image", "no-image")
-file("mask", ".1", bytes(50 * 75 // 8 + 1), grey, 1, BitsAllocated=1); refused("mask", "one-bit")
+file("mask", ".1", bytes(50 * 75 // 8 + 1), grey, 1, BitsAllocated=1); deflates("mask", "uncompressed", [np.zeros((50, 75), bool)])
 noise = random.integers(0, 2**32, (50, 75), np.uint32); file("noise", ".1", noise.tobytes(), noise, 32); refused("noise", "too-many-bits")
 wide = colour.astype(np.uint32) << 20; file("wide-colour", ".1", wide.tobytes(), wide, 32, "RGB"); refused("wide-colour", "too-many-bits")
 file("large", ".1", bytes(100), grey, 8, Rows=40000, Columns=40000); refused("large", "too-large")
@@ -201,12 +211,34 @@ d.add_new(0x00081140, "SQ", items); d.add_new(0x00081115, "SQ", []); d.add_new(0
 d[0x00081140].is_undefined_length = True; d.save_as(OUT / "header.dcm"); becomes("header", "uncompressed", ".4.202", ct); read = dcmread(OUT / "header.dcm")
 expected["header"]["metadata"] = {k: v for k, v in json.loads(read.to_json()).items() if k not in ("7FE00010", "FFFCFFFC")}
 
-# ---- segmentations, which all but the first could be converted. The last two are only recognized by their class and by their modality
-labels = np.digitize(cr, [1000, 2000, 3000]).astype(np.uint8); chance = np.where(labels == 3, grey, 0).astype(np.uint8)
-file("segmentation", ".1", np.packbits(labels == 3, bitorder="little").tobytes(), grey, 1, BitsAllocated=1, Modality="SEG", SOPClassUID=SEGMENTATION); refused("segmentation", "segmentation")
-file("segmentation-fractional", ".4.80", [ic.jpegls_encode(chance, 0)], chance, 8, Modality="SEG", SOPClassUID=SEGMENTATION); refused("segmentation-fractional", "segmentation")
-file("label-map", ".1.99", labels.tobytes(), labels, 8, SOPClassUID=LABEL_MAP); refused("label-map", "segmentation")
-wide = labels.astype(np.uint16); file("label-map-as-ct", ".1", wide.tobytes(), wide, 16, Modality="SEG", SOPClassUID=CT); refused("label-map-as-ct", "segmentation")
+# ---- segmentations, which are deflated. Two are only recognized by their class and by their modality
+labels = np.digitize(cr, [1000, 2000, 3000]).astype(np.uint8); chance = np.where(labels == 3, grey, 0).astype(np.uint8); seg = dict(Modality="SEG", SOPClassUID=SEGMENTATION); one = dict(BitsAllocated=1, **seg)
+masks = [labels == 3, labels == 2, labels[::-1] == 3]; bits = lambda *a: np.packbits(np.stack(a), bitorder="little").tobytes()  # frames of 3750 bits, so that the others begin inside a byte
+file("segmentation", ".1", bits(masks[0]), grey, 1, **one); deflates("segmentation", "uncompressed", masks[:1])
+file("segmentation-fractional", ".4.80", [ic.jpegls_encode(chance, 0)], chance, 8, **seg); deflates("segmentation-fractional", "jpeg-ls", [chance])
+file("label-map", ".1.99", labels.tobytes(), labels, 8, SOPClassUID=LABEL_MAP); deflates("label-map", "deflate", [labels])
+wide = labels.astype(np.uint16); file("label-map-as-ct", ".1", wide.tobytes(), wide, 16, Modality="SEG", SOPClassUID=CT); deflates("label-map-as-ct", "uncompressed", [wide])
+file("segmentation-frames", "", bits(*masks), grey, 1, frames=3, **one); deflates("segmentation-frames", "uncompressed", masks)
+d = file("segmentation-big-endian", ".2", (b := np.frombuffer(bits(*masks) + b"\0", np.uint8)).reshape(-1, 2)[:, ::-1].tobytes(), grey, 1, frames=3, save={"little_endian": False}, **one)
+d["PixelData"].VR = "OW"; d.add_new(0x7fe10010, "LO", "TEST"); d.add_new(0x7fe11001, "US", 258); d.save_as(OUT / "segmentation-big-endian.dcm", force_encoding=True, implicit_vr=False, little_endian=False); deflates("segmentation-big-endian", "uncompressed", masks)
+def deflated(b): c = zlib.compressobj(wbits=-15); return c.compress(b) + c.flush()
+file("segmentation-deflated", ".8.1", [deflated(bits(m)) for m in masks], grey, 1, **one); deflates("segmentation-deflated", "deflate", masks)
+file("segmentation-rle", ".5", [rle(m.astype(np.uint8)) for m in masks], grey, 1, **one); deflates("segmentation-rle", "rle", masks)
+file("segmentation-htj2k", ".4.201", [ht(m.astype(np.uint8), bitspersample=1) for m in masks], grey, 1, **one); deflates("segmentation-htj2k", "htj2k", masks)
+file("segmentation-colour", ".5", [rle(colour)], colour, 8, "RGB", PlanarConfiguration=1, **seg); deflates("segmentation-colour", "rle", [colour], PLANAR)
+twice = [cr.astype(np.float64) / 7, -cr.astype(np.float64)]; file("float-big-endian", ".2", None, cr, 12, frames=2, save={"little_endian": False}, DoubleFloatPixelData=np.stack(twice).astype(">f8").tobytes(), BitsAllocated=64, **no_bits); deflates("float-big-endian", "uncompressed", twice)
+file("deflated-frames", ".8.1", [deflated(cr.tobytes()), deflated(cr[::-1].tobytes())], cr, 12); becomes("deflated-frames", "deflate", ".4.202", [cr, cr[::-1]])
+odd = cr.copy(); odd[0, 0] = 0x0aff  # begins like JPEG XL
+file("deflated-frames-odd", ".8.1", [deflated(odd.tobytes())], odd, 12); becomes("deflated-frames-odd", "deflate", ".4.202", [odd])
+file("deflated-frames-short", ".8.1", [deflated(cr.tobytes()), deflated(cr.tobytes()[:-2])], cr, 12); refused("deflated-frames-short", "damaged")
+file("fragments-odd", ".1.98", [odd.tobytes()], odd, 12); becomes("fragments-odd", "uncompressed", ".4.202", [odd])
+file("segmentation-padded", ".1", b"".join(bits(m) for m in (masks * 3)[:8]), grey, 1, frames=8, **one); refused("segmentation-padded", "header")
+file("segmentation-no-bits", ".5", [rle(m.astype(np.uint8)) for m in masks], grey, 1, **{**one, "BitsAllocated": 0}); refused("segmentation-no-bits", "header")
+file("segmentation-deflated-no-bits", ".8.1", [deflated(bits(m)) for m in masks], grey, 1, **{**one, "BitsAllocated": None}); refused("segmentation-deflated-no-bits", "header")
+d = file("segmentation-odd", ".1", bits(masks[0]), grey, 1, **one); (OUT / "segmentation-odd.dcm").write_bytes((OUT / "segmentation-odd.dcm").read_bytes() + b"\xe1\x7f\x10\0LO\4\0TEST\xe1\x7f\1\x10UN\0\0\3\0\0\0abc\xe1\x7f\2\x10US\1\0\1"); deflates("segmentation-odd", "uncompressed", masks[:1])
+for name, syntax, frame, bits_, reason in (("jpeg", ".4.50", ic.jpeg8_encode(chance, 95), 8, "segmentation"), ("htj2k-lossy", ".4.202", ht(chance, reversible=False), 8, "segmentation"), ("htj2k-as-lossy", ".4.203", ht(chance), 8, "segmentation"),
+    ("more-bits", ".4.80", ic.jpegls_encode(chance, 0), 1, "header"), ("larger", ".5", rle(labels), 1, "damaged"), ("short", ".8.1", deflated(bits(masks[0])[:-1]), 1, "damaged"), ("long", ".8.1", deflated(bits(*masks)), 1, "header")):
+    file("segmentation-" + name, syntax, [frame], grey, bits_, **{**seg, "BitsAllocated": bits_}); refused("segmentation-" + name, reason)
 
 (OUT / "expected.json").write_text(json.dumps(expected, indent=0, ensure_ascii=False) + "\n")
 print(len(expected), "files,", sum(f.stat().st_size for f in OUT.iterdir()) // 1000, "KB")

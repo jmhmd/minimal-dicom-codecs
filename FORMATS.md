@@ -1,7 +1,8 @@
 # What each DICOM image format becomes
 
 What to store an incoming image as so that the two decoders here can show it, and what to leave as it came. In short: images without loss become HTJ2K
-without loss, JPEG files are packed as JPEG XL, and segmentations and what fits neither stay as they are. [`ingest()`](ingest/README.md) does all of this.
+without loss, JPEG files are packed as JPEG XL, segmentations and floating-point maps are deflated, and the rest stays as it is.
+[`ingest()`](ingest/README.md) does all of this.
 
 ## Converted
 
@@ -9,7 +10,7 @@ Transfer syntaxes are given without their common beginning, `1.2.840.10008.1.2`.
 
 | Arrives as | Transfer syntax | Stored as | Size | What is kept |
 |---|---|---|---|---|
-| Uncompressed, up to 16 bits: grey, colour or with a palette | the beginning alone, `.1`, `.2`, `.1.98`, `.1.99` | HTJ2K without loss | CT, MR, mammography −67%; X-ray −55 to −62%; ultrasound −80% | every pixel |
+| Uncompressed or deflated, up to 16 bits: grey, colour or with a palette | the beginning alone, `.1`, `.2`, `.1.98`; `.1.99`, `.8.1` | HTJ2K without loss | if uncompressed: CT, MR, mammography −67%; X-ray −55 to −62%; ultrasound −80% | every pixel |
 | Uncompressed, grey, 32-bit whole numbers: radiation dose | the same | HTJ2K without loss | −76% | every pixel |
 | RLE | `.5` | HTJ2K without loss | −28% | every pixel |
 | JPEG Lossless | `.4.57`, `.4.70` | HTJ2K without loss | −3 to −13% | every pixel |
@@ -21,6 +22,8 @@ Transfer syntaxes are given without their common beginning, `1.2.840.10008.1.2`.
 | JPEG-LS near-lossless | `.4.81` | HTJ2K without loss | +50 to +100%, by the error it allowed | the picture, **not the file** |
 | HTJ2K | `.4.201`, `.4.202`, `.4.203` | as it is | | everything |
 | JPEG XL made from a JPEG file | `.4.111` | as it is | | everything |
+| Segmentations (DICOM SEG) and other images of 1 bit | any of these without loss | [deflate](#deflate) | uncompressed −96%; JPEG-LS −3 to +8% | every pixel |
+| Floating-point numbers, as in parametric maps | uncompressed or `.1.99` | [deflate](#deflate), only as a complete file | if uncompressed: −66% | every pixel |
 
 The rows with "not the file" lose no further quality, but the original cannot be rebuilt. If it has to be, leave these three as they came. In DICOM the
 results are `.4.202` (HTJ2K without loss), `.4.203` (lossy HTJ2K) and `.4.111` (JPEG XL), or `.4.112` for JPEG files labelled MONOCHROME1, which `.4.111` does
@@ -42,17 +45,27 @@ Measured on 2026-12-28 with ten grey images without loss (CT, MR, X-ray, angiogr
 decoded with CharLS, from `@cornerstonejs/codec-charls` 1.2.8, and JPEG 2000 with the faster of two: [j2k](https://github.com/frames-sg/j2k) 0.15.1, and OpenJPEG from
 `@cornerstonejs/codec-openjpeg` 1.3.7. OpenJPEG alone takes 26 to 64 times as long without loss.
 
+### Deflate
+
+Segmentations are masks of 1 bit, fractional ones of 8 bits, or label maps. As HTJ2K they take 1.8 to 3.5 times the bytes, and lower resolutions of a label map
+show labels that are not there. Floating-point numbers do not fit into the decoder at all. Deflate needs no decoder from here, since browsers have one. The
+price is that there are no subresolutions. DICOM has two forms, and `ingest()` gives both:
+
+| | Transfer syntax | Good for | Not for |
+|---|---|---|---|
+| The whole file as one, except for the first few fields, which say so | `.1.99` | files: pydicom, dcmjs, dicom-parser and Cornerstone read it | fetching single frames: the server has to inflate it first |
+| Each frame on its own | `.8.1` | fetching single frames: Cornerstone reads them | files: Cornerstone 5.29.8 fails on them, sometimes without an error, and pydicom 3.0.2 does not know them; floating-point numbers: DICOM does not allow it |
+
 ## Not converted: keep the original
 
 The last column is the reason that `ingest()` gives.
 
 | What | Why | Reason |
 |---|---|---|
-| Floating-point numbers, as in parametric maps | the decoder has whole numbers only | `float` |
+| Floating-point numbers, if only single frames are wanted (`save`) | DICOM has no compressed frames of them | `float` |
 | Grey values that need more than 25 bits | the decoder refuses some from 26 bits on and nearly all above 30, so it is tried first | `too-many-bits` |
 | Colour with more than 16 bits for each channel | the decoder refuses it; seen only in test images | `too-many-bits` |
-| Segmentations (DICOM SEG): masks of 1 bit, fractional ones of 8 bits, label maps | HTJ2K takes 1.8 to 3.5 times the bytes of deflate, and lower resolutions of a label map show labels that are not there. Better `.8.1` or `.1.99` | `segmentation` |
-| Other images of 1 bit | HTJ2K takes more bytes than deflate here too | `one-bit` |
+| Segmentations and images of 1 bit in a lossy format, or as JPEG XL | deflate would make them larger; none seen | `segmentation` |
 | JPEG with 4:1:1 colour or arithmetic coding | libjxl cannot pack it | `jpeg-kind` |
 | JPEG whose two colour channels differ in size | libjxl packs it, but the decoder refuses it | `jpeg-kind` |
 | CMYK, or colour with negative numbers | libjxl cannot pack the first, and the second was left out; none seen | `colour` |
@@ -60,13 +73,14 @@ The last column is the reason that `ingest()` gives.
 | HTJ2K in several tiles or quality layers | the decoder refuses it | `tiles` |
 | JPEG XL that never was a JPEG file (`.4.110`, often `.4.112`) | the decoder refuses it | `jxl-not-jpeg` |
 | More than 65,535 pixels wide or high, or more than 44.7 megapixels (grey HTJ2K: 134) | the decoders refuse it. Slides are no problem, since they come in tiles | `too-large` |
+| Segmentations with more than 1 GB of pixels as a complete file, and files in `.1.99` with more than 1 GB inside | too much for browsers in one piece. The first can still be had as single frames (`save`) | `too-large` |
 | An overlay in the unused bits of the pixels, as in some old files | it would be lost | `overlay-in-pixels` |
 | Video (`.4.100` to `.4.108`) | neither format is for video | `video` |
 | Files whose header contradicts the image, or with frames of different kinds | one of both is wrong | `header` |
 | Damaged files, private transfer syntaxes, and files without an image | | `damaged`, `syntax`, `no-image`, `not-dicom` |
 
 Most of these can still be shown: decode them on the server and send the pixels as HTJ2K without loss. That does not work for the first three rows, for
-images that are too large, and for video, and with label maps only at full resolution. Cornerstone's loader also reads JPEG, JPEG-LS and JPEG 2000 itself.
+images that are too large, and for video. Cornerstone's loader also reads JPEG, JPEG-LS and JPEG 2000 itself.
 
 ## Rules for the converter
 
@@ -93,6 +107,9 @@ images that are too large, and for video, and with label maps only at full resol
     "Adobe" mark in the JPEG file prevents that.
 12. **Recognize segmentations by their class or their modality.** A few are stored as CT images, with only the modality `SEG` to tell: 12 of 228,920 series in the
     Imaging Data Commons.
+13. **Frames of 1 bit** follow each other without a gap in uncompressed files and in `.1.99`, so one can begin inside a byte. In `.8.1` each begins with a new
+    byte, and in RLE each pixel takes a byte.
+14. **Cut off the last byte of a deflated fragment if it is one too many.** DICOM adds a zero to odd lengths, and browsers refuse it.
 
 ## What this rests on
 
@@ -108,9 +125,9 @@ for 8-bit JPEG are from [the benchmarks](jxl/README.md), and the +11% for JPEG 2
 
 710 of these files went through `ingest()` later, among them that JPEG file, which is right there. [More on that](ingest/README.md#building-and-checking).
 
-31 public segmentations were compared with deflate. HTJ2K took 1.8 times its bytes for 11 with 1 bit, 2 times for 2 that came as JPEG-LS, and 3.5 times for 18
-uncompressed ones with 8 or 16 bits. Those 18 would still have become 85% smaller than they came, but 96% with deflate. In five label maps, 0.1 to 10% of the
-pixels at edges had a label at half size that is not there at full size.
+With 31 public segmentations HTJ2K was compared with deflate. It took 1.8 times the bytes for 11 with 1 bit, 2 times for 2 that came as JPEG-LS, and 3.5 times for
+18 uncompressed ones with 8 or 16 bits. In five label maps, 0.1 to 10% of the pixels at edges had a label at half size that is not there at full size. The −96% is
+from 29 of these files, the numbers for JPEG-LS are from these 2 and 2 more, and the −66% is from the pixels of 40 public parametric maps.
 
 The rows that nearly double are rare in public data: of 473,000 image series in the Imaging Data Commons, without slides and masks, 152 were 12-bit JPEG and
 none near-lossless JPEG-LS.

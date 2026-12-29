@@ -1,7 +1,8 @@
 # From DICOM images to files for the decoders
 
 `ingest()` takes a DICOM image as it arrives and gives frames in the format that suits it, HTJ2K or JPEG XL, each checked with the decoder that will show it.
-Or it says why the original has to stay. There are no compression settings, so none can be wrong. It runs in browsers and on servers with Node.
+Segmentations and floating-point maps are deflated instead. Or it says why the original has to stay. There are no compression settings, so none can be wrong.
+It runs in browsers and on servers with Node.
 
 ```js
 import { createIngest } from "./ingest/index.mjs"; // on a server "./ingest/node.mjs"
@@ -10,6 +11,7 @@ const ingest = await createIngest(); // once: the codecs load when they are firs
 const image = await ingest(file); // a File, Blob, Response or bytes, on a server also a path
 
 if (image.rejected) keepOriginal(file, image.rejected); // { reason: "video", message: "video stays as it is" }
+else if (!image.frames) saveFile(image.toFile()); // floating-point maps only come as a complete file
 else {
   for (const { bytes, breakpoints, brightness } of image.frames) saveFrame(bytes, breakpoints, brightness);
   saveMetadata(image.metadata); // DICOM JSON
@@ -29,8 +31,8 @@ It does not store or delete anything, and does not change the source.
 
 ## What comes back
 
-- `format` tells which decoder shows the frames: `"htj2k"` or `"jpeg-xl"`. `transferSyntax` is the name that DICOM has for it. Colour comes out of the
-  decoders as RGB, except from HTJ2K labelled `YBR_FULL` in the header: decode that, and only that, with `{ rgb: true }`.
+- `format` tells what decodes the frames: `"htj2k"`, `"jpeg-xl"` or [`"deflate"`](#deflate). `transferSyntax` is the name that DICOM has for it. Colour comes
+  out of the decoders as RGB, except from HTJ2K labelled `YBR_FULL` in the header: decode that, and only that, with `{ rgb: true }`.
 - `frames`: the `bytes` of each, and its `breakpoints`, which are how many bytes from the beginning each size takes: the full one, then 1:2, 1:4 and so on.
   Store them, and a viewer can fetch just what it needs. `brightness` is only there for some JPEG files, mostly of older slides: add it to red, green and
   blue after decoding, or the picture is a little darker than the JPEG was.
@@ -42,6 +44,23 @@ For long clips `ingest(file, { save: (frame, index) => … })` hands over each f
 `ingest.check(file)` only gives the decision. `ingest.restoreJpeg(bytes)` gives the original JPEG file of a JPEG XL frame. The types are in
 [index.d.mts](src/index.d.mts).
 
+### Deflate
+
+Segmentations, other images of 1 bit and floating-point maps need no decoder from here. The browser has one:
+
+```js
+const inflate = (bytes) => new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+```
+
+This gives the pixels as uncompressed DICOM has them. Those of 1 bit are packed 8 to a byte, the first in the lowest bit, and each frame begins with a new
+byte. There are no subresolutions.
+
+- **Single frames** are deflated one by one, transfer syntax `1.2.840.10008.1.2.8.1`. DICOM does not allow that for floating-point numbers, so these have no
+  `frames`, and with `save` they are refused.
+- **The complete file** is deflated as one, transfer syntax `1.2.840.10008.1.2.1.99`, except for its first few fields, which say so. It does not have the
+  deflated frames inside, because Cornerstone 5.29.8 fails on such files, sometimes without an error. It may have 1 GB when inflated. Larger segmentations are
+  refused unless `save` takes them frame by frame.
+
 ## What it takes care of
 
 [FORMATS.md](../FORMATS.md) says what each format becomes and what stays as it is.
@@ -51,15 +70,16 @@ For long clips `ingest(file, { save: (frame, index) => … })` hands over each f
   recoded without going through pixels, so nothing more gets lost.
 - **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they store their
   lower resolutions as separate images.
+- **Deflate** has every pixel, also of masks that arrive in RLE, JPEG-LS or JPEG 2000 without loss.
 - **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only recoded lossy JPEG 2000 may be off by 1, from rounding. From JPEG XL
   the JPEG file has to come back byte for byte. Its pixels are not compared, because JPEG decoders round differently. Our decoder has to take both at the right
-  size, and all subresolutions from fewer bytes. If one frame fails, the whole image is refused.
+  size, and all subresolutions from fewer bytes. What was deflated is inflated again and compared. If one frame fails, the whole image is refused.
   [One thing](#the-codecs) cannot be checked.
 - **Mistakes of other software** that would otherwise spoil images without a word are put right: a wrong number of parts in JPEG 2000, needless bits in old JPEG
   files without loss, colours that a JPEG file does not name, and [more](src/images.mjs).
 - **The header** follows the pixels. What was ever lossy stays marked as lossy, or gets marked if it was not.
 
-An image that cannot be converted never throws, it gives `rejected` with one of 17 [reasons](src/index.d.mts). What does throw is everything that is not about
+An image that cannot be converted never throws, it gives `rejected` with one of 16 [reasons](src/index.d.mts). What does throw is everything that is not about
 the image, for example if a module cannot be loaded.
 
 ## The codecs
@@ -73,11 +93,11 @@ the image, for example if a module cannot be loaded.
 | [CharLS](https://github.com/team-charls/charls) | 49 KB | reading JPEG-LS |
 | [OpenJPEG](https://github.com/uclouvain/openjpeg) | 84 KB | reading JPEG 2000 |
 
-A browser only loads what an image needs. JavaScript and our two decoders add 100 KB. If the modules do not lie next to `index.mjs`, for example because a
+A browser only loads what an image needs. JavaScript and our two decoders add 107 KB. Deflate comes with the browser and with Node. If the modules do not lie next to `index.mjs`, for example because a
 bundler moved them, ``createIngest({ load: (name) => fetch(`/wasm/${name}.wasm`) })`` says where they are.
 
-Each codec is a function from bytes to bytes, and can be replaced. The checks stay the same, so a mistake in a new encoder leads to `check-failed` and not to
-a wrong image:
+Each codec is a function from bytes to bytes, or for `deflate` one that opens a stream, and can be replaced. The checks stay the same, so a mistake in a new
+encoder leads to `check-failed` and not to a wrong image:
 
 ```js
 import { CodecError, createIngest } from "./ingest/node.mjs";
@@ -106,9 +126,11 @@ Milliseconds for each frame on an M2, everything included. The files are public.
 | Ultrasound clip, 640 × 480, JPEG, 120 frames | 3.5 | 15 |
 | Slide, JPEG, 240 × 240 | 1.2 | 4.4 |
 | Slide, lossy JPEG 2000, 256 × 256 | 1.6 | 5.4 |
+| Segmentation, 512 × 512, 1 bit, uncompressed, 3,583 frames | 0.3 | 0.4 |
 
 Packing large JPEG images takes the most memory: about 130 MB per megapixel in WebAssembly and 60 natively. WebAssembly has 4 GB at most, which ends near 30
-megapixels; larger ones give `too-large`. The memory is given back after each large image.
+megapixels; larger ones give `too-large`. The memory is given back after each large image. Segmentations are read frame by frame, but files that arrive in
+`.1.99` have to be inflated as a whole: one with 984 MB inside took 1.1 GB.
 
 In a browser the work holds up the page, so do it in a Web Worker. By the features it uses it takes Chrome 103, Firefox 114 or Safari 16.4. Tested are the
 current Chrome and the engine of the current Safari.
@@ -124,6 +146,8 @@ current Chrome and the engine of the current Safari.
   if the colour has half the height. The frames are right, and other decoders show them so. With the labels `YBR_RCT` and `YBR_ICT`, which most colour gets
   here, and with grey it has no trouble. Its encoder [makes the same mistake](../htj2k/README.md#public-test-suites): colour frames that it wrote without a
   colour transform look wrong in every other decoder. `ingest()` cannot notice that, because it keeps HTJ2K as it comes.
+- **Wrongly packed masks:** DICOM wants uncompressed frames of 1 bit one after another without a gap, even if one ends inside a byte. Files where each begins
+  with a new byte are refused if their size shows it.
 - **Small pictures inside the header** (icons) are left out of the new file if they are compressed, and so are digital signatures, which no longer hold.
 - **UIDs** stay the same, since the picture does.
 
@@ -142,9 +166,11 @@ following went through it:
 
 - 710 public files from the test collections of GDCM, pydicom and pylibjpeg, natively and in WebAssembly. The pixels agree with [other
   decoders](#the-codecs), and the headers with what pydicom reads, but for a few broken files.
-- 251 files from random series of the public Imaging Data Commons, of 17 kinds and from 66 collections, natively and in WebAssembly. 212 were converted, to
-  42% of their size; the others are 31 segmentations, 2 with floating-point numbers and 6 without an image. Other programs find the same pixels in old and new
-  files, looking at up to five frames each, and the same headers.
+- 251 files from random series of the public Imaging Data Commons, of 17 kinds and from 66 collections, natively and in WebAssembly. 245 were converted, to
+  41% of their size, one of them only frame by frame, since it has more than 1 GB of pixels. The other 6 have no image. Other programs find the same pixels in
+  old and new files, looking at up to five frames each, and the same headers.
+- 5 larger segmentations from there, with up to 256 MB, or 984 MB inflated. In these and in the 31 among the 251 every frame was compared. The code that
+  Cornerstone 5.29.8 has for segmentations also reads the 30 complete files and their single frames right.
 - 41 whole files of public slides, with up to 702 tiles, and 897 single tiles.
 - Over a million damaged files. Each gave a result or a reason, in at most 0.4 seconds.
-- 13 codecs that go wrong on purpose. None got a wrong image through.
+- 25 codecs that go wrong on purpose. None got a wrong image through.

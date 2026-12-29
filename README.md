@@ -1,9 +1,9 @@
 # minimal-dicom-codecs
 
-An experimental, opinionated pipeline for compressing DICOM images, with a focus on simplicity and speed. It uses only two modern codecs, HTJ2K and JPEG XL.
-Because every converted image is in one of these two formats, the decoders support only the features they need and can be heavily optimized for speed and size.
-They are written in [Blood](https://github.com/anomalyco/blood), a new language chosen as an experiment for its type and memory safety, its focus on performance and
-its ease of use by coding agents.
+An experimental, opinionated pipeline for compressing DICOM images, with a focus on simplicity and speed. It uses only two modern codecs, HTJ2K and JPEG XL,
+and plain deflate for segmentations and floating-point maps. Because all other images are in one of these two formats, the decoders support only the features
+they need and can be heavily optimized for speed and size. They are written in [Blood](https://github.com/anomalyco/blood), a new language chosen as an experiment
+for its type and memory safety, its focus on performance and its ease of use by coding agents.
 
 HTJ2K is preferred for lossless compression because it decodes fast and needs only part of a file for a subresolution. Lossy JPEG images, such as most digital
 pathology slides and some color ultrasound, are the exception. As HTJ2K they would either go through a second round of loss or, to keep every pixel, become
@@ -36,7 +36,7 @@ Not goals: reading all of either standard, writing encoders, video, a viewer or 
 
 - [`ingest()`](ingest/README.md) converts DICOM images, in browsers and with Node. It is JavaScript around existing encoders such as OpenJPH and libjxl. It
   compares each result with the original, and returns the frames with their new header or a complete DICOM file.
-- [HTJ2K decoder](htj2k/README.md) for everything that does not arrive as 8-bit JPEG.
+- [HTJ2K decoder](htj2k/README.md) for images that do not arrive as 8-bit JPEG.
 - [JPEG XL decoder](jxl/README.md) for JPEG files that were packed as JPEG XL. It reads no other JPEG XL files.
 - Research notes on [loading stacks of 1,000 images](DELIVERY-RESEARCH.md), with [prototypes](bench/delivery/README.md), and on [formats for pathology
   slides](PATHOLOGY-RESEARCH.md), with [tests](bench/pathology/README.md).
@@ -49,7 +49,8 @@ Both decoders run as WebAssembly or native code.
 |---|---|---|
 | CT, MR, X-ray and most other images, uncompressed or in an older format | HTJ2K | the pixels; those of lossy JPEG 2000 to within 1, from rounding |
 | JPEG files with 8 bits, such as ultrasound and most pathology slides | JPEG XL | the JPEG file, byte for byte |
-| Video, segmentations (DICOM SEG), floating-point numbers, damaged files | not converted | the original |
+| Segmentations (DICOM SEG) and floating-point maps | deflate, which browsers can read without a decoder | every pixel |
+| Video, damaged files and a few rare kinds | not converted | the original |
 
 [FORMATS.md](FORMATS.md) has the whole list, with the reasons.
 
@@ -71,8 +72,9 @@ For OpenJPH and libjxl each number is the best of several builds.
   1.5 times as long as Chrome needs for the JPEG file. At the same file size HTJ2K decodes up to 1.5 times as fast as JPEG XL at full resolution, and 2 to 13
   times as fast for subresolutions. [More on that](jxl/README.md#one-format-or-two).
 - The speed comes from the design, not from the language: a C++ copy of the first block decoder was 3 to 6% faster than the one in Blood.
-- Of 251 random files from the public Imaging Data Commons, 212 could be converted, to 42% of their size. The others were segmentations, held floating-point
-  numbers or had no image.
+- Of 251 random files from the public Imaging Data Commons, 245 could be converted, to 41% of their size. The other 6 have no image.
+- Segmentations are smaller with deflate than as HTJ2K, which takes 1.8 to 3.5 times the bytes. 29 uncompressed ones shrank by 96%. In return they have no
+  subresolutions, and those that arrive as JPEG-LS can grow by up to 8%. [More on that](FORMATS.md#deflate).
 
 ## What is where
 

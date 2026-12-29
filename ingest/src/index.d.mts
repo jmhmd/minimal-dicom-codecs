@@ -1,4 +1,7 @@
-/** Turns DICOM images into files for the HTJ2K and JPEG XL decoders of this repository, or says why they have to stay as they are. */
+/**
+ * Turns DICOM images into files for the HTJ2K and JPEG XL decoders of this repository, deflates masks and floating-point maps, or says why an image has to stay as
+ * it is.
+ */
 
 /** Why an image has to stay as it is. */
 export type Reason =
@@ -10,14 +13,13 @@ export type Reason =
   | "no-image"
   /** What the header says does not go with the image data, or frames are of different kinds. */
   | "header"
+  /** Floating-point numbers with `save`: DICOM has no compressed frames of them, only complete files. */
   | "float"
-  /** Smaller with deflate, and lower resolutions of a label map would show labels that are not there. */
+  /** A segmentation, or another image of 1 bit, that arrived in a format with loss or as JPEG XL. */
   | "segmentation"
-  /** Other images of 1 bit, which are smaller with deflate too. */
-  | "one-bit"
   /** Grey values that need more than 25 bits, or colour with more than 16 for each channel. */
   | "too-many-bits"
-  /** For the decoders, or for the memory there is. */
+  /** For the decoders, for the memory there is, or for a complete file of deflated frames, which can have 1 GB when inflated. With `save` that limit is gone. */
   | "too-large"
   | "video"
   /** Neither grey nor three colour channels of a known kind. */
@@ -35,7 +37,8 @@ export type Reason =
 
 /** How the image data arrived. */
 export type Kind =
-  | "uncompressed" | "rle" | "jpeg" | "jpeg-12-bit" | "jpeg-lossless" | "jpeg-ls" | "jpeg-ls-near" | "jpeg-2000" | "jpeg-2000-lossy" | "htj2k" | "jpeg-xl";
+  | "uncompressed" | "deflate" | "rle" | "jpeg" | "jpeg-12-bit" | "jpeg-lossless" | "jpeg-ls" | "jpeg-ls-near" | "jpeg-2000" | "jpeg-2000-lossy" | "htj2k"
+  | "jpeg-xl";
 
 export interface Rejected {
   rejected: { reason: Reason; message: string };
@@ -43,15 +46,18 @@ export interface Rejected {
 
 export interface Decision {
   rejected?: undefined;
-  /** Which decoder shows it: web/htj2k.mjs or web/jxl.mjs. */
-  format: "htj2k" | "jpeg-xl";
-  /** UID of the new transfer syntax. */
+  /**
+   * What decodes it: web/htj2k.mjs, web/jxl.mjs, or for `deflate` the browser's DecompressionStream("deflate-raw"), which gives the pixels as uncompressed DICOM
+   * has them. Those of 1 bit are packed 8 to a byte, the first in the lowest bit, and each frame begins with a new byte.
+   */
+  format: "htj2k" | "jpeg-xl" | "deflate";
+  /** UID of the new transfer syntax. With `deflate` that of the frames, if there are any: complete files always have 1.2.840.10008.1.2.1.99. */
   transferSyntax: string;
   from: Kind;
 }
 
 export interface FrameInfo {
-  /** How many bytes from the beginning of the frame each size takes: the full one, then 1:2, 1:4 and so on. */
+  /** How many bytes from the beginning of the frame each size takes: the full one, then 1:2, 1:4 and so on. With `deflate` there is only the full one. */
   breakpoints: number[];
   /**
    * What to add to red, green and blue after decoding, in levels of 255. Only for some frames made from JPEG files that hold these colours directly, as those
@@ -78,9 +84,10 @@ export interface Saved extends Decision {
   changes: Record<string, DicomElement | null>;
   frames: FrameInfo[];
 }
-export interface Converted extends Saved {
-  frames: Frame[];
-  /** A complete DICOM file (PS3.10) with a fragment for each frame. */
+export interface Converted extends Omit<Saved, "frames"> {
+  /** Missing for floating-point numbers, which only come as a complete file. */
+  frames?: Frame[];
+  /** A complete DICOM file (PS3.10) with a fragment for each frame. With `deflate` all of it behind the first few fields is deflated as one. */
   toFile(): Blob;
 }
 
@@ -110,7 +117,7 @@ export interface Pixels {
 
 /**
  * The work that can be given to other codecs. Each function throws a CodecError for images that it cannot do; any other error ends ingest(). The files that
- * they make are checked in the same way, whoever made them. The pixels that the last three give are taken as right.
+ * they make are checked in the same way, whoever made them. What the functions named `…ToPixels` give is taken as right.
  */
 export interface Codecs {
   /** HTJ2K without loss, in one tile and one quality layer, in the order RPCL with all lengths in the header (TLM). `transform`: the colour transform RCT. */
@@ -124,6 +131,8 @@ export interface Codecs {
   jpegToPixels(jpeg: Uint8Array): Later<Pixels>;
   jpegLsToPixels(jpegLs: Uint8Array): Later<Pixels>;
   jpeg2000ToPixels(codestream: Uint8Array): Later<Pixels>;
+  /** A stream that deflates what is written into it (RFC 1951). The standard one comes with the browser or with Node. */
+  deflate(): { readable: ReadableStream<Uint8Array>; writable: WritableStream };
 }
 export class CodecError extends Error {
   constructor(message: string);

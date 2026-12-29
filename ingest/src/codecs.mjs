@@ -25,6 +25,7 @@ export function standardCodecs(call) {
     jpegToPixels: (input) => pixels("pixels_from_jpeg", input),
     jpegLsToPixels: (input) => pixels("pixels_from_jpegls", input),
     jpeg2000ToPixels: (input) => pixels("pixels_from_j2k", input),
+    deflate: () => new CompressionStream("deflate-raw"),
   };
 }
 

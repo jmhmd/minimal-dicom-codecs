@@ -20,12 +20,14 @@ const words = (text) => new Set(text.split(" "));
 const SHORT = words("AE AS AT CS DA DS DT FD FL IS LO LT PN SH SL SS ST TM UI UL US"); // these have a length of 16 bits
 const SIZES = { US: 2, SS: 2, AT: 2, OW: 2, UL: 4, SL: 4, FL: 4, OF: 4, OL: 4, FD: 8, OD: 8, SV: 8, UV: 8, OV: 8 };
 const [ITEM, ITEM_END, SEQUENCE_END, OPEN] = [0xfffee000, 0xfffee00d, 0xfffee0dd, 0xffffffff];
-const [PIXELS, FLOATS, DOUBLES] = [0x7fe00010, 0x7fe00008, 0x7fe00009];
+export const PIXELS = 0x7fe00010;
+const FLOATS = { 0x7fe00008: 32, 0x7fe00009: 64 }; // floating-point pixels, and how many bits each has
 const DROPPED = [0xfffafffa, 0xfffcfffc]; // signatures, which no longer hold for a new file, and padding
 const LONG = words("OB OD OF OL OV OW SQ SV UC UN UR UT UV");
 const IMPLICIT = { explicit: false, little: true }, EXPLICIT = { explicit: true, little: true };
 const UNKNOWN = { ...IMPLICIT, unsure: true }; // what is in a sequence of unknown type should be implicit, but is not always
-const [DEFLATED, BIG_ENDIAN] = ["1.2.840.10008.1.2.1.99", "1.2.840.10008.1.2.2"];
+export const DEFLATED = "1.2.840.10008.1.2.1.99";
+const BIG_ENDIAN = "1.2.840.10008.1.2.2";
 const MOST_INFLATED = 2 ** 30;
 const MORE = Symbol("the parser needs more of the file");
 const damaged = (what) => reject("damaged", `the file is damaged: ${what}`);
@@ -95,7 +97,7 @@ function dataSet(c, at, end, coding, depth) {
       at = e.at;
       continue;
     }
-    if (depth === 0 && (tag === PIXELS || tag === FLOATS || tag === DOUBLES)) return { set, at, pixels: e };
+    if (depth === 0 && (tag === PIXELS || tag in FLOATS)) return { set, at, pixels: e };
     const known = e.vr === "UN" ? typeOf(tag) : undefined, before = c.odd, fits = () => e.vr === "SQ" && isNew(coding) && c.odd === before;
     if (e.length === OPEN) {
       if (tag === PIXELS) {
@@ -199,17 +201,17 @@ export async function readDicom(source) {
       return { ...r, begin: at };
     });
     if (!pixels) return { set, syntax };
-    if (pixels.tag !== PIXELS) return { set, syntax, float: true };
-    const start = begin + pixels.at, open = pixels.length === OPEN;
+    const start = begin + pixels.at, open = pixels.length === OPEN, float = FLOATS[pixels.tag];
+    if (float && open) damaged("floating-point pixels without a length");
     if (!open && start + pixels.length > file.size) damaged("pixels are missing at its end");
     // Some files give the length of the fragments.
-    const compressed = /^1\.2\.840\.10008\.1\.2\.[45]/.test(syntax) && pixels.length >= 8;
+    const compressed = !float && /^1\.2\.840\.10008\.1\.2\.[45]/.test(syntax) && pixels.length >= 8;
     const inFragments = open || (compressed && String(await file.read(start, start + 4)) === "254,255,0,224");
     const inside = inFragments ? await fragmentList(file, start, open ? file.size : start + pixels.length) : { end: start + pixels.length };
     const after = await rest(file, inside.end, coding);
     for (const [tag, e] of after) set.set(tag, e);
     for (const tag of [...set.keys()]) if (tag >>> 16 === 2 || DROPPED.includes(tag)) set.delete(tag);
-    return { set, syntax, pixels: { ...inside, start, length: pixels.length, vr: pixels.vr, read: file.read } };
+    return { set, syntax, pixels: { ...inside, tag: pixels.tag, float, start, length: pixels.length, vr: pixels.vr, read: file.read } };
   } catch (e) {
     if (!marked && e instanceof Rejection && e.reason === "damaged") reject("not-dicom", "this is not a DICOM file, or a damaged one");
     throw e;
@@ -231,7 +233,7 @@ async function rest(file, at, coding) {
   }
 }
 
-async function inflated(bytes) {
+export async function inflated(bytes, most = MOST_INFLATED, reason = "too-large") {
   // The engines refuse anything behind the data: the zero that makes the length even, or the checksum of gzip.
   for (const more of [0, 1, 8]) {
     const stream = new Blob([bytes.subarray(0, bytes.length - more)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
@@ -239,7 +241,7 @@ async function inflated(bytes) {
     let size = 0;
     try {
       for (let r; !(r = await reader.read()).done; parts.push(r.value))
-        if ((size += r.value.length) > MOST_INFLATED) reject("too-large", "the file is larger than 1 GB when inflated");
+        if ((size += r.value.length) > most) reject(reason, `there are more than ${most} bytes when it is inflated`);
       return joined(parts);
     } catch (e) {
       if (e instanceof Rejection) throw e;
@@ -331,6 +333,10 @@ const READERS = {
 
 export const resolved = (vr, signed) => (vr === "US|SS" ? (signed ? "SS" : "US") : vr.includes("|") ? "OW" : vr);
 
+const SPACED = words("AE AS CS DA DS DT IS LO LT PN SH ST TM UC UR UT");
+/** With an even length, as DICOM wants it. */
+const even = (bytes, vr) => (bytes.length % 2 ? joined([bytes, Uint8Array.of(SPACED.has(vr) ? 32 : 0)]) : bytes);
+
 function base64(bytes) {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -346,9 +352,9 @@ function person(text) {
 }
 
 function elementJson(e, signed, decode) {
-  const vr = resolved(e.vr, signed), b = e.value;
+  const vr = resolved(e.vr, signed), b = e.value && even(e.value, vr);
   if (e.items) return e.items.length ? { vr, Value: e.items.map((set) => toJson(set, signed, decode)) } : { vr };
-  if (e.raw) return { vr: "UN", InlineBinary: base64(e.raw) };
+  if (e.raw) return { vr: "UN", InlineBinary: base64(even(e.raw, vr)) };
   if (!b?.length) return { vr };
   if (READERS[vr] || vr === "AT") {
     const v = new DataView(b.buffer, b.byteOffset, b.length), size = vr === "AT" ? 4 : SIZES[vr];
@@ -403,7 +409,6 @@ function headBytes(tag, vr, length) {
   return b;
 }
 const lengthOf = (parts) => parts.reduce((n, p) => n + p.length, 0);
-const PAD = [Uint8Array.of(0), Uint8Array.of(32)];
 
 function written(set, signed) {
   if (set.get(0x00280103)?.value?.length) signed = set.get(0x00280103).value[0] === 1;
@@ -411,11 +416,10 @@ function written(set, signed) {
   for (const [tag, e] of [...set].sort(([a], [b]) => a - b)) {
     if (!(tag & 0xffff)) continue; // lengths of groups are not used any more
     let vr = resolved(e.vr, signed);
-    const parts = !e.items || (e.raw && e.raw.length % 2 === 0) ? [e.raw ?? e.value] : e.items.flatMap((item) => {
+    const parts = !e.items || (e.raw && e.raw.length % 2 === 0) ? [even(e.raw ?? e.value, vr)] : e.items.flatMap((item) => {
       const inside = written(item, signed);
       return [headBytes(ITEM, "", lengthOf(inside)), ...inside];
     });
-    if (parts.length === 1 && parts[0].length % 2) parts.push(PAD[/^(UI|UN|SQ|O.)$/.test(vr) ? 0 : 1]);
     const length = lengthOf(parts);
     if (SHORT.has(vr) && length > 0xfffe) vr = "UN";
     out.push(headBytes(tag, vr, length), ...parts);
@@ -425,8 +429,8 @@ function written(set, signed) {
 
 const MAKER = "2.25.251775607280186623002758246562094690193"; // made from a random UUID for this library
 
-/** A complete file (PS3.10) with a fragment for each frame. */
-export function dicomFile(set, syntax, frames) {
+/** A complete file (PS3.10), of which `parts` are all but the beginning that names the transfer syntax. */
+function complete(set, syntax, parts) {
   const meta = new Map([
     [0x00020001, { vr: "OB", value: Uint8Array.of(0, 1) }],
     [0x00020002, element("UI", valueOf(set, 0x00080016) ?? "")],
@@ -435,24 +439,43 @@ export function dicomFile(set, syntax, frames) {
     [0x00020012, element("UI", MAKER)],
     [0x00020013, element("SH", "HTJ2K-BLOOD")],
   ]);
-  const metaParts = written(meta), length = new Uint8Array(4), offsets = [];
+  const metaParts = written(meta), length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, lengthOf(metaParts), true);
+  return new Blob([new Uint8Array(128), "DICM", headBytes(0x00020000, "UL", 4), length, ...metaParts, ...parts], { type: "application/dicom" });
+}
+const until = (set, tag) => new Map([...set].filter(([t]) => t < tag));
+const behind = (set, tag) => written(new Map([...set].filter(([t]) => t > tag)), valueOf(set, 0x00280103) === 1);
+
+/** A complete file with a fragment for each frame. */
+export function dicomFile(set, syntax, frames) {
+  const before = until(set, PIXELS), offsets = [];
   let end = 0;
   for (const f of frames) {
     offsets.push(end);
     end += 8 + f.length + (f.length % 2);
   }
-  const before = new Map([...set].filter(([tag]) => tag < PIXELS)), after = new Map([...set].filter(([tag]) => tag > PIXELS));
   const long = offsets.at(-1) > 0xffffffff;
   if (long) {
     before.set(0x7fe00001, { vr: "OV", value: new Uint8Array(BigUint64Array.from(offsets, BigInt).buffer) });
     before.set(0x7fe00002, { vr: "OV", value: new Uint8Array(BigUint64Array.from(frames, (f) => BigInt(f.length)).buffer) });
   }
   const table = long ? new Uint8Array(0) : new Uint8Array(Uint32Array.from(offsets).buffer);
-  const fragments = frames.flatMap((f) => [headBytes(ITEM, "", f.length + (f.length % 2)), f, ...(f.length % 2 ? [PAD[0]] : [])]);
-  return new Blob([
-    new Uint8Array(128), "DICM", headBytes(0x00020000, "UL", 4), length, ...metaParts, ...written(before),
-    headBytes(PIXELS, "OB", OPEN), headBytes(ITEM, "", table.length), table, ...fragments, headBytes(SEQUENCE_END, "", 0),
-    ...written(after, valueOf(set, 0x00280103) === 1),
-  ], { type: "application/dicom" });
+  const fragments = frames.flatMap((f) => [headBytes(ITEM, "", f.length + (f.length % 2)), f, new Uint8Array(f.length % 2)]);
+  return complete(set, syntax, [
+    ...written(before), headBytes(PIXELS, "OB", OPEN), headBytes(ITEM, "", table.length), table, ...fragments, headBytes(SEQUENCE_END, "", 0),
+    ...behind(set, PIXELS),
+  ]);
 }
+
+/** A data set with uncompressed pixels, piece by piece. `pixels` gives those, `length` bytes in all. */
+export async function* plainDataSet(set, { tag, float, length, allocated }, pixels) {
+  const vr = float ? (float === 64 ? "OD" : "OF") : allocated > 8 ? "OW" : "OB", odd = length % 2;
+  const first = joined([...written(until(set, tag)), headBytes(tag, vr, length + odd)]), last = joined([new Uint8Array(odd), ...behind(set, tag)]);
+  if (first.length + length + last.length > MOST_INFLATED) reject("too-large", "a complete file would be larger than 1 GB when inflated, so this only comes as frames, with `save`");
+  yield first;
+  yield* pixels;
+  yield last;
+}
+
+/** A complete file from a deflated data set (PS3.5 A.5). */
+export const deflatedFile = (set, deflated) => complete(set, DEFLATED, [deflated, new Uint8Array(deflated.length % 2)]);

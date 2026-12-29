@@ -1,18 +1,20 @@
 // What becomes of a DICOM image. The image data decides, not what the file says about it, and every result is checked with the decoders that will show it.
 import { CodecError } from "./codecs.mjs";
-import { dicomFile, element, joined, name, readDicom, reject, Rejection, swapped, toJson, valueOf } from "./dicom.mjs";
+import {
+  DEFLATED, deflatedFile, dicomFile, element, inflated, joined, name, plainDataSet, readDicom, reject, Rejection, swapped, toJson, valueOf,
+} from "./dicom.mjs";
 import {
   codestream, formatOf, isRgb, isStart, markedAsRgb, readJ2k, readJpeg, unpadded, unrepaired, withoutMistakes, withoutRepeats, withoutUnusedTables, withRepair,
 } from "./images.mjs";
-import { bitsFor, near, numbers, plainFrame, rangeOf, rleFrame, same } from "./pixels.mjs";
+import { bitsFor, bitsFrom, bytesOf, comesBack, near, numbers, plainFrame, rangeOf, rleFrame, same, toBits, withoutGaps } from "./pixels.mjs";
 import { typeOf } from "./tags.mjs";
 
 const UID = "1.2.840.10008.1.2";
 const [RLE, J2K_LOSSY] = [`${UID}.5`, `${UID}.4.91`];
 const [HTJ2K_LOSSLESS, HTJ2K_RPCL, HTJ2K_LOSSY] = [`${UID}.4.201`, `${UID}.4.202`, `${UID}.4.203`];
 const [JXL_FROM_JPEG, JXL] = [`${UID}.4.111`, `${UID}.4.112`];
-const [BIG_ENDIAN, IN_FRAGMENTS] = [`${UID}.2`, `${UID}.1.98`];
-const PLAIN = [UID, `${UID}.1`, `${UID}.1.99`, BIG_ENDIAN, IN_FRAGMENTS];
+const [BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES] = [`${UID}.2`, `${UID}.1.98`, `${UID}.8.1`];
+const PLAIN = [UID, `${UID}.1`, DEFLATED, BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES];
 const VIDEO = /^1\.2\.840\.10008\.1\.2\.(4\.10\d|7\.\d+)/;
 const SLIDE = "1.2.840.10008.5.1.4.1.1.77.1.6", SEGMENTATIONS = ["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"];
 
@@ -45,17 +47,17 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   async function describe(source) {
     const file = await readDicom(source), { set, syntax, pixels } = file, get = (tag) => valueOf(set, tag);
     if (VIDEO.test(syntax)) reject("video", "video stays as it is");
-    if (file.float) reject("float", "the pixels are floating-point numbers");
     if (!pixels) reject("no-image", "the file has no pixels");
-    // Some programs store them as CT images, with nothing but the modality to tell.
-    if (get(MODALITY) === "SEG" || SEGMENTATIONS.includes(get(SOP_CLASS))) reject("segmentation", "segmentations stay as they are");
     const image = {
       file, set, syntax,
+      float: pixels.float,
+      // Some programs store segmentations as CT images, with nothing but the modality to tell.
+      segmentation: get(MODALITY) === "SEG" || SEGMENTATIONS.includes(get(SOP_CLASS)),
       count: Math.max(1, Number(get(FRAMES)) || 1),
       width: get(COLUMNS),
       height: get(ROWS),
       components: get(SAMPLES) ?? 1,
-      allocated: get(ALLOCATED),
+      allocated: pixels.float ?? get(ALLOCATED),
       stored: get(STORED),
       high: get(HIGH),
       signed: get(SIGNED) === 1,
@@ -65,35 +67,49 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     };
     const { width, height, components } = image;
     if (!width || !height) reject("header", "the file does not say how large the image is");
-    if (image.allocated === 1) reject("one-bit", "images of 1 bit are smaller with other compression");
     if (width > MOST || height > MOST || width * height * components > MOST_SAMPLES)
       reject("too-large", `the decoders do not take ${width} x ${height} pixels`);
     if (components !== 1 && components !== 3) reject("colour", `${components} values for each pixel are neither grey nor colour`);
-    image.bytes = pixels.fragments ? fragmentReader(image) : plainReader(image);
+    const read = pixels.fragments ? fragmentReader(image) : plainReader(image), most = Math.ceil((width * height * components * image.allocated) / 8) + 1;
+    image.bytes = pixels.fragments && syntax === DEFLATED_FRAMES ? async (i) => inflated(await read(i), most, "header") : read;
     image.first = await image.bytes(0);
     return image;
+  }
+
+  function expectBits({ allocated, float }) {
+    if (![1, 8, 16, 32].includes(allocated) && !float) reject(allocated > 32 ? "too-many-bits" : "header", `the values have ${allocated} bits each`);
   }
 
   function plainReader(image) {
     const { width, height, components, allocated, count, label, syntax } = image, { start, length, vr, read } = image.file.pixels;
     if (syntax && !PLAIN.includes(syntax)) reject("syntax", `transfer syntax ${syntax} is not known`);
-    if (![8, 16, 32].includes(allocated)) reject(allocated > 32 ? "too-many-bits" : "header", `the values have ${allocated} bits each`);
-    let size = (width * height * components * allocated) / 8;
+    expectBits(image);
+    let size = (width * height * components * allocated) / 8; // with 1 bit frames need not end with a byte
     // Some files with this label have all of the colour nevertheless.
     image.halved = label === "YBR_FULL_422" && components === 3 && allocated === 8 && length < size * count;
     if (image.halved) size = width * height * 2;
-    if (length < size * count) reject("damaged", `the file has ${length} bytes of pixels, not ${size * count}`);
-    if (length >= size * (count + 1)) reject("header", `the file has pixels for ${Math.floor(length / size)} frames, but says ${count}`);
+    const all = Math.ceil(size * count);
+    if (length < all) reject("damaged", `the file has ${length} bytes of pixels, not ${all}`);
+    if (length > all + 1 && length >= size * (count + 1)) reject("header", `the file has pixels for ${Math.floor(length / size)} frames, but says ${count}`);
+    const apart = Math.ceil(size) * count;
+    if (apart > all + 1 && (length === apart || length === apart + 1)) reject("header", "each frame begins with a new byte, which DICOM does not allow for 1 bit");
     const order = syntax !== BIG_ENDIAN ? 1 : allocated > 8 ? allocated / 8 : vr === "OW" ? 2 : 1;
-    if (order === 1) return (i) => read(start + i * size, start + (i + 1) * size);
-    // Bytes stand in reverse order in twos even where a sample has one, so frames of an odd length share two of them.
     return async (i) => {
-      const from = i * size, skew = from % order, end = Math.min(length, Math.ceil((from + size) / order) * order);
-      return swapped((await read(start + from - skew, start + end)).slice(), order).subarray(skew, skew + size);
+      const from = Math.floor(i * size), to = Math.ceil((i + 1) * size);
+      let b;
+      if (order === 1) b = await read(start + from, start + to);
+      else {
+        // Bytes stand in reverse order in twos even where a sample has one, so frames of an odd length share two of them.
+        const skew = from % order, end = Math.min(length, Math.ceil(to / order) * order);
+        b = swapped((await read(start + from - skew, start + end)).slice(), order).subarray(skew, skew + to - from);
+      }
+      return allocated === 1 ? bitsFrom(b, (i * size - from) * 8, size * 8) : b;
     };
   }
 
-  function fragmentReader({ file: { pixels: { fragments, table, read } }, count }) {
+  function fragmentReader(image) {
+    const { file: { pixels: { fragments, table, read } }, count, syntax } = image;
+    if (syntax === RLE || PLAIN.includes(syntax)) expectBits(image); // nothing else tells
     const starts = fragments.flatMap((f, i) => (isStart(f.begins) ? [i] : []));
     let first;
     if (!fragments.length) reject("damaged", "the file has no image data");
@@ -107,31 +123,42 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       if (first.length !== count || first.some((f, i) => f === undefined || f <= (first[i - 1] ?? -1)))
         reject("header", `the file says ${count} frames, but its image data is in ${fragments.length} parts`);
     }
+    image.size = fragments.slice(first[0]).reduce((n, f) => n + f.length, 0);
     return async (i) => joined(await Promise.all(fragments.slice(first[i], first[i + 1]).map((f) => read(f.at, f.at + f.length))));
   }
 
-  function route(image) {
-    const { first, syntax, file } = image, inFragments = file.pixels.fragments !== undefined;
-    const format = inFragments && syntax !== RLE ? formatOf(first) : undefined;
+  /** How the pixels are compressed, and what the image data says about itself. */
+  function arrival(image) {
+    const { first, syntax, file, width, height, components, allocated } = image, inFragments = file.pixels.fragments !== undefined;
+    // Uncompressed pixels can begin like a file of another format.
+    const plain = syntax === DEFLATED_FRAMES || (syntax === IN_FRAGMENTS && first.length * 8 >= width * height * components * allocated);
+    const format = inFragments && syntax !== RLE && !plain ? formatOf(first) : undefined;
     if (format === "jpeg") {
-      const head = readJpeg(unpadded(first)), { frame, bits } = head;
+      const head = readJpeg(unpadded(first)), { frame, bits, near } = head;
       expectSize(image, head);
-      if (frame === 0xf7) return fromPixels(image, head.near ? "jpeg-ls-near" : "jpeg-ls", head);
-      if (frame === 0xc3) return fromPixels(image, "jpeg-lossless", head);
+      if (frame === 0xf7) return { from: near ? "jpeg-ls-near" : "jpeg-ls", head };
+      if (frame === 0xc3) return { from: "jpeg-lossless", head };
       if (frame > 0xc2) reject("jpeg-kind", "JPEG with arithmetic coding or in several layers of size");
-      return bits === 8 ? fromJpeg(image, head) : fromPixels(image, "jpeg-12-bit", head);
+      return { from: bits === 8 ? "jpeg" : "jpeg-12-bit", head };
     }
     if (format === "jpeg-2000") {
       const head = readJ2k(codestream(first));
       expectSize(image, head);
-      if (head.ht) return keptHtj2k(image, head);
       // Images labelled as lossy can be so with either wavelet, and take up to 3 times the bytes if coded again from their pixels.
-      return head.reversible && syntax !== J2K_LOSSY ? fromPixels(image, "jpeg-2000", head) : fromJpeg2000(image, head);
+      return { from: head.ht ? "htj2k" : head.reversible && syntax !== J2K_LOSSY ? "jpeg-2000" : "jpeg-2000-lossy", head };
     }
-    if (format === "jpeg-xl") return keptJxl(image);
-    if (syntax === RLE) return fromPixels(image, "rle");
-    if (!inFragments || syntax === IN_FRAGMENTS) return fromPixels(image, "uncompressed");
+    if (format === "jpeg-xl") return { from: "jpeg-xl" };
+    if (syntax === RLE) return { from: "rle" };
+    if (syntax === (inFragments ? DEFLATED_FRAMES : DEFLATED)) return { from: "deflate" };
+    if (!inFragments || syntax === IN_FRAGMENTS) return { from: "uncompressed" };
     return reject(PLAIN.includes(syntax) ? "damaged" : "syntax", `nothing known is compressed like this: transfer syntax ${syntax}`);
+  }
+
+  function route(image) {
+    const { from, head } = arrival(image);
+    if (image.segmentation || image.float || image.allocated === 1) return toDeflate(image, from, head);
+    const way = { jpeg: fromJpeg, "jpeg-2000-lossy": fromJpeg2000, htj2k: keptHtj2k, "jpeg-xl": keptJxl }[from];
+    return way ? way(image, head) : fromPixels(image, from, head);
   }
 
   function expectSize({ width, height, components }, head) {
@@ -212,14 +239,14 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     };
   }
 
-  /** Everything without loss, and what no other format takes, becomes HTJ2K without loss. */
-  function fromPixels(image, from, head) {
-    const { width, height, components, bytes, count } = image, compressed = head !== undefined, madeSigned = head?.signed ?? false;
-    const label = components === 1 ? greyLabel(image) : colourLabel(image, head), transform = label === "RGB";
+  /** What the numbers of an image are, and a function that gives those of a frame as they are stored, in a type of `allocated` bits. */
+  function reading(image, from, head) {
+    const { width, height, components } = image, madeSigned = head?.signed ?? false;
+    const label = components === 1 ? greyLabel(image) : colourLabel(image, head);
     let { allocated, stored, signed } = image;
-    if (compressed) {
+    if (head) {
       // Where they disagree the image is right.
-      if (!(stored >= 1 && stored <= 32) || (from === "jpeg-2000" && signed && !madeSigned)) stored = head.bits;
+      if (!(stored >= 1 && stored <= 32) || (["jpeg-2000", "htj2k"].includes(from) && signed && !madeSigned)) stored = head.bits;
       allocated = head.bits > 16 || allocated === 32 ? 32 : head.bits > 8 || (allocated > 8 && allocated <= 16) ? 16 : 8;
       stored = Math.min(stored, allocated);
       signed ||= madeSigned;
@@ -230,14 +257,14 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     }
     if (components === 3 && signed) reject("colour", "colour with negative numbers");
     if (components === 3 && allocated > 16) reject("too-many-bits", "colour with more than 16 bits for each channel");
-    const how = { count: width * height, components, allocated, signed, planar: image.planar, halved: image.halved };
-    const decode = { "jpeg-2000": "jpeg2000ToPixels", "jpeg-ls": "jpegLsToPixels", "jpeg-ls-near": "jpegLsToPixels" }[from] ?? "jpegToPixels";
+    // In RLE a pixel of 1 bit takes a byte too (PS3.5 G.2).
+    const how = { count: width * height, components, allocated: allocated === 1 ? 8 : allocated, signed, planar: image.planar, halved: image.halved };
+    const decode = { "jpeg-2000": "jpeg2000ToPixels", htj2k: "jpeg2000ToPixels", "jpeg-ls": "jpegLsToPixels", "jpeg-ls-near": "jpegLsToPixels" }[from] ?? "jpegToPixels";
 
-    /** The numbers as they are stored, in a type of `allocated` bits. */
     async function stands(data) {
-      if (from === "uncompressed") return plainFrame(data, how);
+      if (from === "uncompressed" || from === "deflate") return plainFrame(data, how);
       if (from === "rle") return rleFrame(data, how);
-      let input = from === "jpeg-2000" ? codestream(data) : unpadded(data);
+      let input = decode === "jpeg2000ToPixels" ? codestream(data) : unpadded(data);
       if (from === "jpeg-lossless") input = withoutMistakes(input, readJpeg(input));
       const p = await attempt("damaged", "the image cannot be decoded", () => codecs[decode](input));
       expectAlike({ ...head, signed: madeSigned }, p);
@@ -247,12 +274,19 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       const wide = numbers(p.pixels, allocated, false);
       return new (allocated > 16 ? Int32Array : allocated > 8 ? Int16Array : Int8Array)(wide.buffer, wide.byteOffset, wide.length);
     }
+    return { label, allocated, stored, signed, madeSigned, stands };
+  }
+
+  /** Everything without loss, and what no other format takes, becomes HTJ2K without loss. */
+  function fromPixels(image, from, head) {
+    const { width, height, components, bytes, count } = image, { label, allocated, stored, signed, madeSigned, stands } = reading(image, from, head);
+    const transform = label === "RGB";
     let last = {};
     const load = async (i) => (last.i === i ? last : (last = { i, pixels: await stands(i ? await bytes(i) : image.first) })).pixels;
 
     let bits = stored, extend = false;
     async function header() {
-      const most = compressed ? head.bits : allocated; // bits that the numbers can take
+      const most = head ? head.bits : allocated; // bits that the numbers can take
       if (signed && !madeSigned && most === stored) extend = stored < allocated;
       if (most > stored || allocated === 32) {
         let range;
@@ -324,6 +358,44 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     };
   }
 
+  /**
+   * Segmentations, other images of 1 bit and floating-point numbers. The frames are deflated one by one, and a complete file as a whole, since Cornerstone cannot
+   * open one with such frames.
+   */
+  function toDeflate(image, from, head) {
+    const { set, width, height, components, count, bytes, allocated, float } = image, { tag } = image.file.pixels;
+    if (allocated === 1 && head?.bits > 1) reject("header", `the file says that pixels have 1 bit, but in the image they have ${head.bits}`);
+    if (["jpeg", "jpeg-12-bit", "jpeg-ls-near", "jpeg-2000-lossy", "jpeg-xl"].includes(from) || (from === "htj2k" && (!head.reversible || image.syntax === HTJ2K_LOSSY)))
+      reject("segmentation", `segmentations and images of 1 bit stay as they are in this format: ${from}`);
+    const coded = from === "uncompressed" || from === "deflate" ? undefined : reading(image, from, head);
+    const own = allocated === 1 ? 1 : coded?.allocated ?? allocated, size = width * height * components * own; // of a frame, in bits
+
+    async function plain(data) {
+      if (coded) {
+        const pixels = await coded.stands(data);
+        if (own > 1) return bytesOf(pixels);
+        const [lo, hi] = rangeOf(pixels);
+        if (lo < 0 || hi > 1) reject("damaged", "the file says that pixels have 1 bit, but some are neither 0 nor 1");
+        return toBits(pixels);
+      }
+      if (data.length * 8 < size) reject("damaged", `a frame has ${data.length} bytes, not ${Math.ceil(size / 8)}`);
+      return bitsFrom(data, 0, size);
+    }
+    async function* frames() {
+      for (let i = 0; i < count; i++) yield plain(i ? await bytes(i) : image.first);
+    }
+    return {
+      from, format: "deflate", syntax: float ? DEFLATED : DEFLATED_FRAMES,
+      header: async () => coded && { label: coded.label, bits: coded.stored, allocated: own, signed: coded.signed },
+      // DICOM has no compressed frames of floating-point numbers (PS3.5 8.2).
+      frame: float ? undefined : async (data) => {
+        const deflated = await deflate([await plain(data)]);
+        return { bytes: deflated, breakpoints: [deflated.length] };
+      },
+      file: async () => deflatedFile(set, await deflate(plainDataSet(set, { tag, float, allocated: own, length: Math.ceil((size * count) / 8) }, withoutGaps(frames(), size)))),
+    };
+  }
+
   // ---- labels
 
   function greyLabel({ label }) {
@@ -375,6 +447,23 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     });
   }
 
+  /** Deflates pieces of bytes as one, while what comes out is inflated again and compared with them. So only a few of them are in memory at a time. */
+  function deflate(pieces) {
+    return attempt("check-failed", "the pixels cannot be deflated", async () => {
+      const { readable, writable } = codecs.deflate(), [kept, again] = readable.tee(), writer = writable.getWriter(), waiting = [];
+      const bytes = new Response(kept).arrayBuffer(), right = comesBack(again, waiting);
+      for (const later of [bytes, right]) later.catch(() => {}); // told at the end
+      for await (const piece of pieces) {
+        if (piece.length) waiting.push(piece);
+        await writer.write(piece);
+      }
+      await writer.close();
+      const deflated = new Uint8Array(await bytes);
+      if (!(await right.catch(() => false))) reject("check-failed", "the deflated pixels do not come back as they were");
+      return deflated;
+    });
+  }
+
   /** Smaller sizes must need fewer bytes. Otherwise the image cannot be loaded in part. */
   function expectSteps(breakpoints, strictly) {
     const fewer = (n, before) => n < before || (n === before && !strictly);
@@ -383,27 +472,32 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
 
   // ---- the result
 
-  function newHeader({ set, components, width, height }, { syntax, lossy }, { label, bits, signed }, ratio) {
+  /** Without `header` the pixels stay as the old one describes them. */
+  function newHeader({ set, components, width, height, count, size }, { syntax, lossy }, header) {
     const changed = new Set();
     const put = (tag, vr, value) => {
       if (valueOf(set, tag) === value) return;
       set.set(tag, element(vr, value));
       changed.add(tag);
     };
-    if ((valueOf(set, SIGNED) === 1) !== signed) for (const [tag, e] of set) if (retyped(tag, e)) changed.add(tag);
-    put(SAMPLES, "US", components);
-    put(PHOTOMETRIC, "CS", label);
-    if (components > 1) put(PLANAR, "US", 0);
-    put(ROWS, "US", height);
-    put(COLUMNS, "US", width);
-    put(ALLOCATED, "US", bits > 16 ? 32 : bits > 8 ? 16 : 8);
-    put(STORED, "US", bits);
-    put(HIGH, "US", bits - 1);
-    put(SIGNED, "US", signed ? 1 : 0);
-    if (lossy) {
-      put(LOSSY, "CS", "01");
-      if (valueOf(set, METHOD) === undefined) put(METHOD, "CS", lossy);
-      if (valueOf(set, RATIO) === undefined) put(RATIO, "DS", String(Math.max(1, Math.round(ratio * 100) / 100)));
+    if (header) {
+      const { label, bits, signed, allocated = bits > 16 ? 32 : bits > 8 ? 16 : 8 } = header;
+      if ((valueOf(set, SIGNED) === 1) !== signed) for (const [tag, e] of set) if (retyped(tag, e)) changed.add(tag);
+      put(SAMPLES, "US", components);
+      put(PHOTOMETRIC, "CS", label);
+      if (components > 1) put(PLANAR, "US", 0);
+      put(ROWS, "US", height);
+      put(COLUMNS, "US", width);
+      put(ALLOCATED, "US", allocated);
+      put(STORED, "US", bits);
+      put(HIGH, "US", bits - 1);
+      put(SIGNED, "US", signed ? 1 : 0);
+      if (lossy) {
+        const ratio = (width * height * components * Math.ceil(bits / 8) * count) / size;
+        put(LOSSY, "CS", "01");
+        if (valueOf(set, METHOD) === undefined) put(METHOD, "CS", lossy);
+        if (valueOf(set, RATIO) === undefined) put(RATIO, "DS", String(Math.max(1, Math.round(ratio * 100) / 100)));
+      }
     }
     for (const [tag, e] of set) if (hasCompressed(e)) {
       set.delete(tag);
@@ -417,27 +511,26 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   }
 
   async function convert(source, save) {
-    const image = await describe(source), way = route(image), header = await way.header(), { count, bytes } = image, frames = [], running = [];
-    let size = 0;
+    const image = await describe(source), way = route(image), { count, bytes } = image, frames = [], running = [];
+    if (save && !way.frame) reject("float", "floating-point numbers only come as a complete file, without `save`");
+    const header = newHeader(image, way, await way.header()), file = save ? undefined : await way.file?.();
     const finish = async () => {
       const { bytes: data, ...rest } = await running.shift();
       if (save) await save({ bytes: data, ...rest }, frames.length);
       frames.push(save ? rest : { bytes: data, ...rest });
     };
-    for (let i = 0; i < count; i++) {
-      const data = i ? await bytes(i) : image.first, made = way.frame(data, i);
+    if (way.frame) for (let i = 0; i < count; i++) {
+      const made = way.frame(i ? await bytes(i) : image.first, i);
       made.catch(() => {}); // told when its turn comes
-      size += data.length;
       running.push(made);
       if (running.length >= parallel) await finish();
     }
     while (running.length) await finish();
-    const plain = image.width * image.height * image.components * Math.ceil(header.bits / 8) * count;
     return {
-      format: way.format, transferSyntax: way.syntax, from: way.from, frames, ...newHeader(image, way, header, plain / size),
+      format: way.format, transferSyntax: way.syntax, from: way.from, frames: way.frame && frames, ...header,
       toFile() {
         if (save) throw new Error("the frames went to `save`, so there is no file");
-        return dicomFile(image.set, way.syntax, frames.map((f) => f.bytes));
+        return file ?? dicomFile(image.set, way.syntax, frames.map((f) => f.bytes));
       },
     };
   }

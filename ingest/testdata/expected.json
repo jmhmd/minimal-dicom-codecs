@@ -40,7 +40,7 @@
 "pixels": "9f0b0a37400fc6442cb7c956823666b4f2803e0f"
 },
 "deflated": {
-"from": "uncompressed",
+"from": "deflate",
 "transferSyntax": "1.2.840.10008.1.2.4.202",
 "label": "MONOCHROME2",
 "frames": 1,
@@ -225,7 +225,7 @@
 "pixels": "5e33855f73f02608c988b4331c87789b15ee7baa"
 },
 "mammogram": {
-"from": "uncompressed",
+"from": "deflate",
 "transferSyntax": "1.2.840.10008.1.2.4.202",
 "label": "MONOCHROME2",
 "frames": 1,
@@ -685,13 +685,30 @@
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
 "float": {
-"reason": "float"
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.1.99",
+"changes": [],
+"tag": "7FE00008",
+"vr": "OF",
+"length": 15000,
+"pixels": "77a20dc9e3183371f9b37dae8a312575003a96fe"
 },
 "no-image": {
 "reason": "no-image"
 },
 "mask": {
-"reason": "one-bit"
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"a946dff4f5c41f211f058df736ad1703e180ddfa"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 470,
+"pixels": "bfa06766d0f6b2969d0fd3f6c8413051837b40be"
 },
 "noise": {
 "reason": "too-many-bits"
@@ -1159,15 +1176,231 @@
 }
 },
 "segmentation": {
-"reason": "segmentation"
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 470,
+"pixels": "eaa548a154225c12d611486368e89ffbda0a4d6d"
 },
 "segmentation-fractional": {
-"reason": "segmentation"
+"deflated": true,
+"from": "jpeg-ls",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"cfb70fb9c151381f879df63b2669530a1bf0e888"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 3750,
+"pixels": "cfb70fb9c151381f879df63b2669530a1bf0e888"
 },
 "label-map": {
-"reason": "segmentation"
+"deflated": true,
+"from": "deflate",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"185496b822bef21920c4213ec6eacc76b764afff"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 3750,
+"pixels": "185496b822bef21920c4213ec6eacc76b764afff"
 },
 "label-map-as-ct": {
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"e6423a10d716a306ca04f4edc4c6335e3f2621df"
+],
+"tag": "7FE00010",
+"vr": "OW",
+"length": 7500,
+"pixels": "e6423a10d716a306ca04f4edc4c6335e3f2621df"
+},
+"segmentation-frames": {
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c",
+"b5d03507ed42c93e0a4fdb0516a9719ffcce9893",
+"6e55fe760a428aebc77149fe58ba8240c67b2d3c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 1408,
+"pixels": "6ad3b26d3f08eeb049699240f2ea2ff89898dd2a"
+},
+"segmentation-big-endian": {
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c",
+"b5d03507ed42c93e0a4fdb0516a9719ffcce9893",
+"6e55fe760a428aebc77149fe58ba8240c67b2d3c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 1408,
+"pixels": "6ad3b26d3f08eeb049699240f2ea2ff89898dd2a"
+},
+"segmentation-deflated": {
+"deflated": true,
+"from": "deflate",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c",
+"b5d03507ed42c93e0a4fdb0516a9719ffcce9893",
+"6e55fe760a428aebc77149fe58ba8240c67b2d3c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 1408,
+"pixels": "6ad3b26d3f08eeb049699240f2ea2ff89898dd2a"
+},
+"segmentation-rle": {
+"deflated": true,
+"from": "rle",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c",
+"b5d03507ed42c93e0a4fdb0516a9719ffcce9893",
+"6e55fe760a428aebc77149fe58ba8240c67b2d3c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 1408,
+"pixels": "6ad3b26d3f08eeb049699240f2ea2ff89898dd2a"
+},
+"segmentation-htj2k": {
+"deflated": true,
+"from": "htj2k",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c",
+"b5d03507ed42c93e0a4fdb0516a9719ffcce9893",
+"6e55fe760a428aebc77149fe58ba8240c67b2d3c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 1408,
+"pixels": "6ad3b26d3f08eeb049699240f2ea2ff89898dd2a"
+},
+"segmentation-colour": {
+"deflated": true,
+"from": "rle",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [
+"00280006"
+],
+"frames": [
+"91076e0ceb24669284a6339601a6debbdf549157"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 11250,
+"pixels": "91076e0ceb24669284a6339601a6debbdf549157"
+},
+"float-big-endian": {
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.1.99",
+"changes": [],
+"tag": "7FE00009",
+"vr": "OD",
+"length": 60000,
+"pixels": "1eeaab70ef0b9babff259b8e88a5048ae130d45c"
+},
+"deflated-frames": {
+"from": "deflate",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 2,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
+},
+"deflated-frames-odd": {
+"from": "deflate",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "f8ecfab8a6762f0595f4b66e354b1b4f159e221e"
+},
+"deflated-frames-short": {
+"reason": "damaged"
+},
+"fragments-odd": {
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "f8ecfab8a6762f0595f4b66e354b1b4f159e221e"
+},
+"segmentation-padded": {
+"reason": "header"
+},
+"segmentation-no-bits": {
+"reason": "header"
+},
+"segmentation-deflated-no-bits": {
+"reason": "header"
+},
+"segmentation-odd": {
+"deflated": true,
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.8.1",
+"changes": [],
+"frames": [
+"db4cba5fb68d13a789de5f03c4bbbf5271da387c"
+],
+"tag": "7FE00010",
+"vr": "OB",
+"length": 470,
+"pixels": "eaa548a154225c12d611486368e89ffbda0a4d6d"
+},
+"segmentation-jpeg": {
 "reason": "segmentation"
+},
+"segmentation-htj2k-lossy": {
+"reason": "segmentation"
+},
+"segmentation-htj2k-as-lossy": {
+"reason": "segmentation"
+},
+"segmentation-more-bits": {
+"reason": "header"
+},
+"segmentation-larger": {
+"reason": "damaged"
+},
+"segmentation-short": {
+"reason": "damaged"
+},
+"segmentation-long": {
+"reason": "header"
 }
 }

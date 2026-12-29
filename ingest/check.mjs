@@ -9,7 +9,7 @@ export async function check(ingest, decoders, read) {
   const expected = JSON.parse(new TextDecoder().decode(await read("expected.json"))), wrong = [];
   for (const [name, wanted] of Object.entries(expected)) {
     try {
-      await (wanted.reason ? refused : converted)(ingest, decoders, await read(`${name}.dcm`), wanted);
+      await (wanted.reason ? refused : wanted.deflated ? deflated : converted)(ingest, decoders, await read(`${name}.dcm`), wanted);
     } catch (e) {
       wrong.push(`${name}: ${e.message}`);
     }
@@ -59,6 +59,37 @@ async function converted(ingest, decoders, bytes, wanted) {
   same(again.metadata, metadata, "the header of the complete file");
   same(bare(again.frames), bare(frames), "what comes with the frames of the complete file");
   same(await hash(again.frames.map((f) => f.bytes)), await hash(frames.map((f) => f.bytes)), "the hash of its frames");
+}
+
+async function inflated(bytes, inFile = false) {
+  const through = (b) => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+  // In files DICOM adds a zero to odd lengths, which browsers refuse.
+  return new Uint8Array(await through(bytes).catch((e) => { if (!inFile) throw e; return through(bytes.subarray(0, -1)); }));
+}
+
+/** Masks and floating-point numbers. */
+async function deflated(ingest, _, bytes, wanted) {
+  const r = await ingest(bytes), { from, transferSyntax } = wanted, text = (b) => String.fromCharCode(...b);
+  ok(!r.rejected, () => `it was refused: ${r.rejected.reason}, ${r.rejected.message}`);
+  const { frames, metadata } = r, { [SYNTAXES]: syntax, ...changes } = r.changes, hashes = (frames) => frames && Promise.all(frames.map(async (f) => hash([await inflated(f.bytes)])));
+  same([r.format, r.from, r.transferSyntax, Object.keys(changes).sort()], ["deflate", from, transferSyntax, wanted.changes], "the result");
+  same([syntax.Value, metadata[SYNTAXES].Value], [[transferSyntax], [transferSyntax]], "the transfer syntax");
+  same(await ingest.check(bytes), { format: "deflate", transferSyntax, from }, "check()");
+  same(await hashes(frames), wanted.frames, "the hashes of the frames");
+  same(frames?.map((f) => f.breakpoints), frames?.map((f) => [f.bytes.length]), "what the sizes take");
+  // Of the complete file only the beginning can be read without inflating the rest, and it tells that.
+  const file = new Uint8Array(await r.toFile().arrayBuffer()), start = 144 + new DataView(file.buffer).getUint32(140, true);
+  same([text(file.subarray(128, 132)), /1\.2\.840\.10008\.1\.2\.1\.99/.test(text(file.subarray(132, start))), file.length % 2], ["DICM", true, 0], "the beginning of the complete file");
+  const set = await inflated(file.subarray(start), true), tag = parseInt(wanted.tag, 16), head = new Uint8Array(12), view = new DataView(head.buffer);
+  view.setUint16(0, tag >>> 16, true); view.setUint16(2, tag & 0xffff, true); head.set([...wanted.vr].map((c) => c.charCodeAt()), 4); view.setUint32(8, wanted.length, true);
+  let at = set.length - 12 - wanted.length;
+  while (at >= 0 && head.some((v, i) => set[at + i] !== v)) at--;
+  ok(at >= 0, "the complete file has no pixels of the right type and length");
+  same(await hash([set.subarray(at + 12, at + 12 + wanted.length)]), wanted.pixels, "the hash of its pixels");
+  const again = await ingest(file);
+  same([again.format, again.from, again.transferSyntax, Object.keys(again.changes)], ["deflate", "deflate", transferSyntax, [SYNTAXES]], "the complete file when it is read again");
+  same(again.metadata, metadata, "its header");
+  same(await hashes(again.frames), wanted.frames, "the hashes of its frames");
 }
 
 /** DICOM JSON as pydicom makes it, which has "" for a missing value, an empty list for a sequence without items, and large numbers as numbers. */
