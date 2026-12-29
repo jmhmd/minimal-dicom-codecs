@@ -209,17 +209,18 @@ its first preview, at full size. libjpeg-turbo has them, but needs the whole fil
 
 ## Module, memory and first picture
 
-In fresh processes. *First picture*: from the module's bytes to the pixels of one 512 px tile. *Memory*: what holds data in WebAssembly memory afterwards,
-and in brackets how much is reserved.
+In fresh processes. *First picture*: from the module's bytes to the pixels of one 512 px tile. *Memory*: the file and the
+picture in JavaScript, which every decoder here needs, and what holds data in WebAssembly memory afterwards. *Of that in WebAssembly*: only the latter, and in
+brackets how much is reserved. All decoders for JPEG XL here hold the file and the picture there a second time.
 
-|  | module, KB | download with gzip, KB | with brotli, KB | first picture, ms | memory for the tile, MB | for 2268 x 1512, MB |
-|---|--:|--:|--:|--:|--:|--:|
-| JPEG XL: **this repo's** | 80.2 | 36.7 | 31.3 | 6.0 | 1.4 (5.5) | 12.0 (15.9) |
-| JPEG XL: libjxl | 1093 | 391 | 288 | 25.1 | 3.9 (16.3) | 33.7 (40.3) |
-| JPEG XL: jSquash | 849 | 328 | 241 | 52.8 | 18.0 (23.2) | 124.8 (147.9) |
-| JPEG XL: jxl-rs | 1409 | 470 | 358 | 52.8 | 4.1 (5.3) | 15.8 (17.6) |
-| JPEG XL: jxl-oxide | 1324 | 521 | 345 | 83.0 | 8.4 (10.0) | 95.3 (100.8) |
-| HTJ2K: **this repo's** | 55.1 | 30.8 | 27.1 | 5.2 | 0.9 (0.9) | 3.0 (3.3) |
-| HTJ2K: OpenJPH | 300 | 112 | 91.3 | 16.6 | 2.5 (50.0) | 17.8 (50.0) |
+|  | module, KB | download with gzip, KB | with brotli, KB | first picture, ms | memory for the tile, MB | of that in WebAssembly | for 2268 x 1512, MB | of that in WebAssembly |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| JPEG XL: **this repo's** | 80.2 | 36.7 | 31.3 | 6.0 | 2.2 | 1.4 (5.5) | 22.7 | 12.0 (15.9) |
+| JPEG XL: libjxl | 1093 | 391 | 288 | 25.1 | 4.7 | 3.9 (16.3) | 44.4 | 33.7 (40.3) |
+| JPEG XL: jSquash | 849 | 328 | 241 | 52.8 | 19.1 | 18.0 (23.2) | 138.7 | 124.8 (147.9) |
+| JPEG XL: jxl-rs | 1409 | 470 | 358 | 52.8 | 4.9 | 4.1 (5.3) | 26.5 | 15.8 (17.6) |
+| JPEG XL: jxl-oxide | 1324 | 521 | 345 | 83.0 | 9.3 | 8.4 (10.0) | 106.0 | 95.3 (100.8) |
+| HTJ2K: **this repo's** | 55.1 | 30.8 | 27.1 | 5.2 | 1.7 | 0.9 (0.9) | 13.7 | 3.0 (3.3) |
+| HTJ2K: OpenJPH | 300 | 112 | 91.3 | 16.6 | 3.3 | 2.5 (50.0) | 28.5 | 17.8 (50.0) |
 
 Downloads include the JavaScript that belongs to the module.

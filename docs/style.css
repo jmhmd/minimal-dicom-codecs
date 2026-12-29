@@ -92,6 +92,9 @@ td:first-child { color: var(--ink); }
 .graphs > div { display: grid; grid-row: span 4; grid-template-rows: subgrid; }
 .graphs h3 { margin: 6px 0 0; font-size: 14px; font-weight: 600; }
 .graphs h4 { margin: 14px 0 7px; font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.key { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: -5px 0 7px; font-size: 12px; color: var(--ink-3); }
+.key i { width: 10px; height: 10px; border-radius: 2px; background: var(--bar); }
+.key i + i { margin-left: 8px; }
 .graphs > h3 { grid-column: 1 / -1; margin-top: 30px; }
 .graphs + p { margin-top: 20px; }
 .bar-chart { display: grid; gap: 7px; }
@@ -99,11 +102,12 @@ td:first-child { color: var(--ink); }
 .graphs > h3 ~ div .bar-row { grid-template-columns: 148px minmax(0, 1fr) 62px; }
 .bar-label { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .bar-label .note { font: 11px var(--mono); color: var(--ink-3); }
-.bar-track { display: block; height: 18px; border-radius: 2px; background: var(--subtle); overflow: hidden; }
+.bar-track { display: flex; gap: 2px; height: 18px; border-radius: 2px; background: var(--subtle); overflow: hidden; }
 .bar-fill { display: block; height: 100%; min-width: 3px; background: var(--bar); }
+.bar-fill.shared, .key .shared { background: var(--line-2); }
 .bar-val { font: 12px var(--mono); text-align: right; color: var(--ink-2); }
 .ours .bar-label, .ours .bar-val { font-weight: 700; color: var(--accent); }
-.ours .bar-fill, .sizes .bar-fill { background: var(--accent); }
+.ours .bar-fill:not(.shared), .sizes .bar-fill { background: var(--accent); }
 
 /* Demo */
 .samples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

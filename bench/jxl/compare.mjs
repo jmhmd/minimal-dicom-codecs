@@ -100,6 +100,9 @@ async function write(wanted) {
   const [native, wasm, chrome, safari, modules] = PARTS.map((part) => all[part].found), jxl = await createDecoder(readFileSync("build/dist/jxl.wasm")), htj2k = await blood();
   const total = (names, f) => names.reduce((n, name) => n + f(name), 0), size = (names, form) => total(names, (n) => file(n, form).length);
   const needed = (names, form, reduce) => total(names, (n) => (FORMS[form].endsWith("jxl") ? jxl : htj2k).breakpoints(file(n, form))[reduce]);
+  // The file and the picture in JavaScript, which an application holds whatever the decoder. jSquash hands out pictures with an alpha channel.
+  const held = (who, name) => { const { width, height } = jxl.info(file(name, "steps")); return file(name, test(who)).length + width * height * (who === "jsquash" ? 4 : 3); };
+  for (const m of modules) for (const [key, set] of [["small", 1], ["large", 4]]) m[key].total = m[key].touched + held(m.who, sets[set].names[0]);
   const text = `# Benchmarks of the JPEG XL decoder
 
 Written by \`node bench/jxl/compare.mjs\`, which measures everything again. Do not edit. [README.md](README.md#results) says what follows from it.
@@ -154,11 +157,12 @@ ${grid(native)}
 
 ## Module, memory and first picture
 
-In fresh processes. *First picture*: from the module's bytes to the pixels of one ${sets[1].title.replace(/^.*, /, "")} tile. *Memory*: what holds data in WebAssembly memory afterwards,
-and in brackets how much is reserved.
+In fresh processes. *First picture*: from the module's bytes to the pixels of one ${sets[1].title.replace(/^.*, /, "")} tile. *Memory*: the file and the
+picture in JavaScript, which every decoder here needs, and what holds data in WebAssembly memory afterwards. *Of that in WebAssembly*: only the latter, and in
+brackets how much is reserved. All decoders for JPEG XL here hold the file and the picture there a second time.
 
-${head(["", "module, KB", "download with gzip, KB", "with brotli, KB", "first picture, ms", "memory for the tile, MB", `for ${sets[4].title.replace(/^.*, /, "")}, MB`])}
-${modules.map((m) => row([`${test(m.who) === "steps" ? "JPEG XL" : "HTJ2K"}: ${NAMES[m.who] ?? NAMES.blood}`, kb(m.module), kb(m.gzip), kb(m.brotli), (m.load + m.first).toFixed(1), `${mb(m.small.touched)} (${mb(m.small.linear)})`, `${mb(m.large.touched)} (${mb(m.large.linear)})`])).join("\n")}
+${head(["", "module, KB", "download with gzip, KB", "with brotli, KB", "first picture, ms", "memory for the tile, MB", "of that in WebAssembly", `for ${sets[4].title.replace(/^.*, /, "")}, MB`, "of that in WebAssembly"])}
+${modules.map((m) => row([`${test(m.who) === "steps" ? "JPEG XL" : "HTJ2K"}: ${NAMES[m.who] ?? NAMES.blood}`, kb(m.module), kb(m.gzip), kb(m.brotli), (m.load + m.first).toFixed(1), mb(m.small.total), `${mb(m.small.touched)} (${mb(m.small.linear)})`, mb(m.large.total), `${mb(m.large.touched)} (${mb(m.large.linear)})`])).join("\n")}
 
 Downloads include the JavaScript that belongs to the module.
 `;
@@ -168,7 +172,7 @@ Downloads include the JavaScript that belongs to the module.
     title, bytes: Object.fromEntries([...Object.keys(TITLES).map((form) => [form, size(names, form)]), ...Object.entries(others)].map(([form, n]) => [form, Math.round(n / names.length)])),
     needs: Object.fromEntries(["steps", "plain", "same", "lossless"].map((form) => [form, SIZES.map((r) => short(needed(names, form, r) / size(names, form)))])), chrome: times("chrome", i), native: times("native", i),
   }));
-  writeFileSync("bench/jxl/results.json", `${JSON.stringify({ date: all.chrome.date, pictures, modules: Object.fromEntries(modules.map((m) => [m.who, { brotli: m.brotli, memory: m.small.touched }])) }, null, 1)}\n`);
+  writeFileSync("bench/jxl/results.json", `${JSON.stringify({ date: all.chrome.date, pictures, modules: Object.fromEntries(modules.map((m) => [m.who, { brotli: m.brotli, memory: m.small.touched, total: m.small.total }])) }, null, 1)}\n`);
   console.log("jxl/BENCHMARKS.md and bench/jxl/results.json are written");
 }
 

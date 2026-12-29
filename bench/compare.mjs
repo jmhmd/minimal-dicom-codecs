@@ -133,9 +133,12 @@ else if (mode === "--time") console.log(JSON.stringify(await time(JSON.parse(res
 else if (mode === "--memory") console.log(JSON.stringify(await memory(rest[0], rest[1])));
 else {
   if (mode !== "table") await measure(mode === "-m" ? rest.join(" ") : "");
-  const { table } = await import("./table.mjs"), described = FRAMES.map((f) => {
+  const { table } = await import("./table.mjs"), runs = JSON.parse(readFileSync(RESULTS, "utf8")), described = FRAMES.map((f) => {
     const b = readFileSync(f.file), at = (i) => b.readUInt32BE(i), [w, h, n] = [at(8) - at(16), at(12) - at(20), b.readUInt16BE(40)];
-    return { ...f, samples: w * h * n, what: `${w}x${h}${n > 1 ? " RGB" : ""}, ${(b[42] & 127) + 1} bits${b[42] > 127 ? ", signed" : ""}` };
+    return { ...f, samples: w * h * n, held: f.bytes + w * h * n * ((b[42] & 127) + 1 > 8 ? 2 : 1), what: `${w}x${h}${n > 1 ? " RGB" : ""}, ${(b[42] & 127) + 1} bits${b[42] > 127 ? ", signed" : ""}` };
   });
-  writeFileSync(TABLE, table(JSON.parse(readFileSync(RESULTS, "utf8")), described));
+  // The coded frame and the image, which an application holds whatever the decoder. scripts/build-demo.mjs needs them too.
+  runs.at(-1).held = Object.fromEntries(described.filter((f) => !f.reduce).map((f) => [f.id, f.held]));
+  writeFileSync(RESULTS, `${JSON.stringify(runs, null, 1)}\n`);
+  writeFileSync(TABLE, table(runs, described));
 }

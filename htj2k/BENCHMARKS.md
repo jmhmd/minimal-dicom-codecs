@@ -13,22 +13,25 @@ Time and memory as multiples of this decoder's, so **2.00 is twice as slow, or t
 | decoder | language | lossless | lossy | quarter size | slow cores | download | memory |
 |---|---|--:|--:|--:|--:|--:|--:|
 | **this decoder** | Blood | **1.00** | **1.00** | **1.00** | **1.00** | **27 KB** | **1.00** |
-| [OpenJPH](https://github.com/aous72/OpenJPH) 0.33.0 | C++ | 4.06 | 2.75 | 3.53 | 2.96 | 57 KB | 7.66 |
-| OpenJPH 0.33.0, module in its repository | C++ | 5.65 | 3.92 | 4.84 | 4.30 | 41 KB | 3.41 |
-| OpenJPH, npm package of [cornerstone.js](https://www.npmjs.com/package/@cornerstonejs/codec-openjph) 2.4.12 | C++ | 4.53 | 3.25 | 3.97 | 3.30 | 91 KB | 7.72 |
-| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) `7a370ab8` | C++ | 3.26 | 1.81 | 2.95 | 2.49 | 101 KB | 7.95 |
-| [PrimeJPEG](https://github.com/alam00000/PrimeJPEG) 0.1.5 | Rust | 3.60 | 5.33 | 3.70 | 3.62 | 880 KB | 11.45 |
-| PrimeJPEG 0.1.5, decoder alone | Rust | 3.52 | 5.24 | 3.54 | 3.47 | 596 KB | 6.63 |
-| [j2k](https://github.com/frames-sg/j2k) 0.15.1 | Rust | 2.36 | 8.26 | 3.68 | 4.18 | 529 KB | 7.10 |
-| [nd-image-codecs](https://github.com/fideus-labs/nd-image-codecs) 0.4.0 | Rust | 3.26 | – | 2.92 | 2.70 | 34 KB | 15.86 |
+| [OpenJPH](https://github.com/aous72/OpenJPH) 0.33.0 | C++ | 4.06 | 2.75 | 3.53 | 2.96 | 57 KB | 2.08 |
+| OpenJPH 0.33.0, module in its repository | C++ | 5.65 | 3.92 | 4.84 | 4.30 | 41 KB | 1.42 |
+| OpenJPH, npm package of [cornerstone.js](https://www.npmjs.com/package/@cornerstonejs/codec-openjph) 2.4.12 | C++ | 4.53 | 3.25 | 3.97 | 3.30 | 91 KB | 2.09 |
+| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) `7a370ab8` | C++ | 3.26 | 1.81 | 2.95 | 2.49 | 101 KB | 2.12 |
+| [PrimeJPEG](https://github.com/alam00000/PrimeJPEG) 0.1.5 | Rust | 3.60 | 5.33 | 3.70 | 3.62 | 880 KB | 2.70 |
+| PrimeJPEG 0.1.5, decoder alone | Rust | 3.52 | 5.24 | 3.54 | 3.47 | 596 KB | 1.89 |
+| [j2k](https://github.com/frames-sg/j2k) 0.15.1 | Rust | 2.36 | 8.26 | 3.68 | 4.18 | 529 KB | 2.00 |
+| [nd-image-codecs](https://github.com/fideus-labs/nd-image-codecs) 0.4.0 | Rust | 3.26 | – | 2.92 | 2.70 | 34 KB | 3.20 |
 
 - *Quarter size*: width and height divided by 4, from just the first bytes of the frame that this takes.
 - *Slow cores*: the efficiency cores, as macOS gives them to background work, as a stand-in for a phone. Lossless, lossy and quarter size together.
   Their clock can double from one second to the next, so the decoders are compared round by round: trust the ratios, not the milliseconds.
-- *Download*: module and JavaScript, brotli. *Memory*: what holds data in WebAssembly memory after one frame, with the coded frame.
+- *Download*: module and JavaScript, brotli.
+- *Memory*: the coded frame and the image in JavaScript, and what holds data in WebAssembly memory after one frame. The first two are the same for every decoder.
+  An application that draws the image straight from WebAssembly memory, or drops the coded frame early, needs less with the others.
 - *PrimeJPEG 0.1.5* is its npm package, *OpenHTJ2K* its own WebAssembly build. The first OpenJPH was compiled here for speed. j2k and nd-image-codecs offer no
   WebAssembly build for plain frames, so their decoders were compiled here with a thin wrapper, like *PrimeJPEG, decoder alone*. A product might do better.
-- The other decoders leave the whole image in WebAssembly memory, because that is how these builds hand it over. Only OpenJPH's own module gives out rows.
+- The other decoders also hold the coded frame in WebAssembly memory, and leave the whole image there, because that is how these builds hand it over. Only
+  OpenJPH's own module gives out rows.
 - OpenHTJ2K and PrimeJPEG also have builds with threads, for pages that are cross-origin isolated. Those were not measured.
 
 ## Native
@@ -38,13 +41,13 @@ Multiples of this decoder's native build. It is made from the same source as the
 | decoder | language | lossless | lossy | memory |
 |---|---|--:|--:|--:|
 | **this decoder** | Blood | **1.00** | **1.00** | **1.00** |
-| [OpenJPH](https://github.com/aous72/OpenJPH) 0.33.0 | C++ | 4.56 | 2.95 | 3.33 |
-| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) `7a370ab8` | C++ | 2.38 | 1.39 | 4.93 |
-| PrimeJPEG 0.1.5, decoder alone | Rust | 2.02 | 1.54 | 2.76 |
-| [j2k](https://github.com/frames-sg/j2k) 0.15.1 | Rust | 1.58 | 1.61 | 2.49 |
-| [nd-image-codecs](https://github.com/fideus-labs/nd-image-codecs) 0.4.0 | Rust | 3.23 | – | 14.81 |
+| [OpenJPH](https://github.com/aous72/OpenJPH) 0.33.0 | C++ | 4.56 | 2.95 | 1.38 |
+| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) `7a370ab8` | C++ | 2.38 | 1.39 | 1.66 |
+| PrimeJPEG 0.1.5, decoder alone | Rust | 2.02 | 1.54 | 1.33 |
+| [j2k](https://github.com/frames-sg/j2k) 0.15.1 | Rust | 1.58 | 1.61 | 1.37 |
+| [nd-image-codecs](https://github.com/fideus-labs/nd-image-codecs) 0.4.0 | Rust | 3.23 | – | 2.79 |
 
-- *Memory*: how much one decode in a fresh process adds to its peak, without the coded frame and the image.
+- *Memory*: the coded frame, the image, and how much more one decode in a fresh process adds to its peak.
 - OpenJPH has no vector code for ARM, only for x86. The other libraries do have it. On x86 the order may well be another.
 
 ## Details
@@ -93,9 +96,23 @@ On the efficiency cores:
 | j2k | 7.10 | 48.7 | 26.1 | 221 | 80.7 | 7.41 | 2.79 |
 | nd-image-codecs | 7.84 | 77.4 | 20.5 | – | – | 5.57 | 1.56 |
 
-### MB of WebAssembly memory
+### MB of memory, WebAssembly
 
-Used:
+In all, with the coded frame and the image in JavaScript:
+
+|  | CT1 | XA1 | RG3 | MG1 | US1 | 4K | XA1 lossy | RG3 lossy | US1 lossy | 4K lossy |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| **this decoder** | **1.3** | **3.3** | **7.9** | **41.2** | **1.9** | **71.5** | **2.7** | **6.9** | **1.9** | **54.6** |
+| OpenJPH | 2.3 | 6.4 | 16.0 | 95.1 | 4.2 | 162.1 | 5.2 | 13.5 | 4.4 | 110.5 |
+| OpenJPH, own module | 1.8 | 4.3 | 10.1 | 67.7 | 3.5 | 114.5 | 3.2 | 7.6 | 3.6 | 63.0 |
+| OpenJPH, npm | 2.3 | 6.4 | 16.1 | 95.1 | 4.3 | 162.1 | 5.3 | 13.6 | 4.4 | 110.6 |
+| OpenHTJ2K | 2.4 | 6.8 | 16.9 | 95.5 | 4.2 | 167.2 | 5.4 | 13.9 | 4.2 | 113.1 |
+| PrimeJPEG, npm | 3.0 | 8.1 | 22.4 | 129.5 | 3.9 | 233.6 | 7.1 | 20.4 | 4.0 | 195.3 |
+| PrimeJPEG | 2.2 | 6.2 | 15.8 | 82.4 | 3.2 | 144.5 | 5.2 | 13.7 | 3.3 | 105.8 |
+| j2k | 2.0 | 5.9 | 15.2 | 81.6 | 4.5 | 142.7 | 5.1 | 13.4 | 4.9 | 108.4 |
+| nd-image-codecs | 2.9 | 10.9 | 31.3 | 161.6 | 4.9 | 243.9 | – | – | – | – |
+
+Used of WebAssembly memory:
 
 |  | CT1 | XA1 | RG3 | MG1 | US1 | 4K | XA1 lossy | RG3 lossy | US1 lossy | 4K lossy |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
@@ -136,6 +153,19 @@ Reserved from the browser:
 
 ### MB of memory, native
 
+In all, with the coded frame and the image:
+
+|  | CT1 | XA1 | RG3 | MG1 | US1 | 4K | XA1 lossy | RG3 lossy | US1 lossy | 4K lossy |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| **this decoder** | **1.0** | **2.9** | **7.6** | **41.5** | **1.9** | **71.2** | **2.6** | **6.8** | **1.9** | **54.3** |
+| OpenJPH | 1.6 | 4.0 | 9.3 | 55.7 | 3.4 | 95.9 | 3.2 | 7.6 | 3.5 | 61.4 |
+| OpenHTJ2K | 2.2 | 4.8 | 10.7 | 57.8 | 4.9 | 101.8 | 4.1 | 9.1 | 4.5 | 64.9 |
+| PrimeJPEG | 1.8 | 4.1 | 9.4 | 44.6 | 3.1 | 79.5 | 3.5 | 8.3 | 3.1 | 57.7 |
+| j2k | 1.3 | 3.5 | 8.5 | 43.3 | 5.3 | 76.4 | 3.1 | 7.7 | 5.4 | 59.3 |
+| nd-image-codecs | 2.3 | 8.5 | 24.7 | 124.3 | 5.4 | 177.8 | – | – | – | – |
+
+Without these two:
+
 |  | CT1 | XA1 | RG3 | MG1 | US1 | 4K | XA1 lossy | RG3 lossy | US1 lossy | 4K lossy |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
 | **this decoder** | **0.3** | **0.5** | **0.8** | **1.4** | **0.8** | **4.6** | **0.6** | **0.9** | **0.9** | **5.0** |
@@ -162,7 +192,7 @@ Reserved from the browser:
 
 ## History
 
-Milliseconds and MB are geometric means over the frames, in WebAssembly. *Lead*: how many times as long the best other decoder takes, which hardly depends on what else
+Milliseconds and MB are geometric means over the frames, in WebAssembly, and *MB* is what is used of its memory. *Lead*: how many times as long the best other decoder takes, which hardly depends on what else
 the computer is doing. Below 1 this one is behind.
 
 | date | what changed | lossless ms | lead | lossy ms | lead | MB | download | native lossless lead | native lossy lead |

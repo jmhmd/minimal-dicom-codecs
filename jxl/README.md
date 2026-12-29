@@ -144,7 +144,7 @@ images, other sizes of blocks, more than 8 bits, transparency, animations, filte
 - **Rebuilding the JPEG file.** libjxl does that, on the server.
 - **A module without SIMD.** Browsers have had it since 2023: Chrome 91, Firefox 89, Safari 16.4.
 - **Stripes of rows** as the HTJ2K host hands them out. The file and the whole picture lie in WebAssembly memory: 12 MB for 2268 x 1512, a third of what
-  libjxl uses.
+  libjxl uses. With the file and the picture in JavaScript it is 23 MB in all, half of libjxl's.
 
 ## What the design does
 

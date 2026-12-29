@@ -29,34 +29,36 @@ for (const [to, from] of Object.entries(FILES)) {
   copyFileSync(from, `docs/${to}`);
 }
 
-const { wasm, native } = JSON.parse(readFileSync("bench/results.json", "utf8")).at(-1), { modules, pictures } = JSON.parse(readFileSync("bench/jxl/results.json", "utf8"));
+const { wasm, native, held } = JSON.parse(readFileSync("bench/results.json", "utf8")).at(-1), { modules, pictures } = JSON.parse(readFileSync("bench/jxl/results.json", "utf8"));
 // The decoders by the names of their builds in the benchmarks. Each number is that of the best build.
 const HTJ2K = { "This decoder": ["blood"], j2k: ["j2k"], "nd-image-codecs": ["ndic"], OpenHTJ2K: ["openhtj2k"], OpenJPH: ["openjph", "openjph-own", "cornerstone"] };
 const JXL = { "This decoder": ["blood"], "Chrome's own": ["chrome"], libjxl: ["libjxl", "jsquash"], "jxl-rs": ["jxlrs"] };
 const tile = pictures.find((p) => p.title === "tissue tiles, 512 px"), moduleOf = (who) => modules[who === "blood" ? "jxl" : who];
-const short = (v) => v.toFixed(v >= 10 ? 0 : v >= 1 ? 1 : 2), best = (builds, value) => Math.min(...builds.map(value).filter((v) => v !== undefined));
+const MB = 1048576, short = (v) => v.toFixed(v >= 10 ? 0 : v >= 1 ? 1 : 2), best = (builds, value) => Math.min(...builds.map(value).filter((v) => v !== undefined));
 
-/** One bar for each of `rows`, the shortest first: { name, note, value, ours, tip }. */
-function bars(title, unit, rows) {
+/** One bar for each of `rows`, the shortest first: { name, note, value, ours, tip }. `shared` of each value is the same for all, and drawn lighter. */
+function bars(title, unit, rows, shared = 0) {
   const most = Math.max(...rows.map((r) => r.value));
   const bars = rows.toSorted((a, b) => a.value - b.value).map((r) => `
                 <div class="bar-row${r.ours ? " ours" : ""}" title="${r.name}: ${short(r.value)} ${unit}${r.tip}">
                   <div class="bar-label">${r.name}${r.note ? `<span class="note">${r.note}</span>` : ""}</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:${((100 * r.value) / most).toFixed(1)}%"></div></div>
+                  <div class="bar-track">${shared ? `<div class="bar-fill shared" style="width:${((100 * shared) / most).toFixed(1)}%"></div>` : ""}<div class="bar-fill" style="width:${((100 * (r.value - shared)) / most).toFixed(1)}%"></div></div>
                   <div class="bar-val">${short(r.value)} ${unit}</div>
                 </div>`);
   return `
             <div>
-              <h4>${title}</h4>
+              <h4>${title}</h4>${shared ? `
+              <p class="key"><i class="shared"></i>file and image, ${short(shared)} ${unit} for each <i></i>WebAssembly</p>` : ""}
               <div class="bar-chart">${bars.join("")}
               </div>
             </div>`;
 }
 /** Every decoder that `value` knows. The first of `names` is the one here. */
-function graph(title, unit, names, value) {
+function graph(title, unit, names, value, shared) {
   const rows = Object.entries(names).map(([name, builds]) => ({ name, value: best(builds, value) })).filter((r) => r.value < Infinity);
   const [own] = rows;
-  return bars(title, unit, rows.map((r) => ({ ...r, ours: r === own, tip: r === own ? "" : `, ${short(r.value / own.value)} times this decoder` })));
+  const inside = (r) => (shared ? `, ${short(r.value - shared)} ${unit} of it in WebAssembly` : "");
+  return bars(title, unit, rows.map((r) => ({ ...r, ours: r === own, tip: inside(r) + (r === own ? "" : `, ${short(r.value / own.value)} times this decoder`) })), shared);
 }
 /** The two decoders here on the same tile, with how much of the file it takes. */
 function both(title, reduce) {
@@ -91,14 +93,14 @@ const PARTS = {
             <h3>HTJ2K decoder</h3>${[
     graph("Time to decode a lossless CT image, 512 × 512", "ms", HTJ2K, (who) => wasm[who].ms.CT1),
     graph("Download, with brotli", "KB", HTJ2K, (who) => wasm[who].size.brotli / 1000),
-    graph("Memory for a mammogram, 3064 × 4774", "MB", HTJ2K, (who) => wasm[who].used.MG1 / 1048576),
+    graph("Memory for a mammogram, 3064 × 4774", "MB", HTJ2K, (who) => (held.MG1 + wasm[who].used.MG1) / MB, held.MG1 / MB),
   ].join("")}
           </div>
           <div>
             <h3>JPEG XL decoder</h3>${[
     graph("Time to decode a tissue tile, 512 × 512", "ms", JXL, (who) => tile.chrome[`${who} steps 0`]),
     graph("Download, with brotli", "KB", JXL, (who) => moduleOf(who) && moduleOf(who).brotli / 1000),
-    graph("Memory for the same tile", "MB", JXL, (who) => moduleOf(who) && moduleOf(who).memory / 1048576),
+    graph("Memory for the same tile", "MB", JXL, (who) => moduleOf(who) && moduleOf(who).total / MB, (modules.jxl.total - modules.jxl.memory) / MB),
   ].join("")}
           </div>
           <h3>Both decoders on the same tissue tiles</h3>${both("Time to decode at full resolution, 512 × 512", 0)}${both("Time to decode a subresolution, 128 × 128", 2)}
@@ -107,11 +109,11 @@ const PARTS = {
     ["Lossless images, ms", timed(lossless)],
     ["Lossy images, ms", timed(lossy)],
     ["Subresolution 1:4, ms", timed(["RG3 /4", "MG1 /4"])],
-    ["Decoder", [["Download with brotli, KB", (who) => wasm[who].size.brotli / 1000], ["Memory for the mammogram, MB", (who) => wasm[who].used.MG1 / 1048576]]],
+    ["Decoder", [["Download with brotli, KB", (who) => wasm[who].size.brotli / 1000], ["Memory for the mammogram, with file and image, MB", (who) => (held.MG1 + wasm[who].used.MG1) / MB], ["Of that in WebAssembly, MB", (who) => wasm[who].used.MG1 / MB]]],
   ]),
   "jxl-table": table({ ...JXL, "JPEG file in Chrome": ["jpeg"] }, [
     ["Images, ms", pictures.map(({ title, chrome }) => [SETS[title], (who) => (who === "jpeg" ? chrome["chrome jpeg 0"] : chrome[`${who} steps 0`])])],
-    ["Decoder", [["Download with brotli, KB", (who) => moduleOf(who) && moduleOf(who).brotli / 1000], ["Memory for a tissue tile, MB", (who) => moduleOf(who) && moduleOf(who).memory / 1048576]]],
+    ["Decoder", [["Download with brotli, KB", (who) => moduleOf(who) && moduleOf(who).brotli / 1000], ["Memory for a tissue tile, with file and image, MB", (who) => moduleOf(who) && moduleOf(who).total / MB], ["Of that in WebAssembly, MB", (who) => moduleOf(who) && moduleOf(who).memory / MB]]],
   ]),
 };
 

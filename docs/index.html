@@ -193,31 +193,32 @@
             </div>
             <div>
               <h4>Memory for a mammogram, 3064 × 4774</h4>
+              <p class="key"><i class="shared"></i>file and image, 40 MB for each <i></i>WebAssembly</p>
               <div class="bar-chart">
-                <div class="bar-row ours" title="This decoder: 1.1 MB">
+                <div class="bar-row ours" title="This decoder: 41 MB, 1.1 MB of it in WebAssembly">
                   <div class="bar-label">This decoder</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:0.9%"></div></div>
-                  <div class="bar-val">1.1 MB</div>
-                </div>
-                <div class="bar-row" title="OpenJPH: 28 MB, 26 times this decoder">
-                  <div class="bar-label">OpenJPH</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:22.7%"></div></div>
-                  <div class="bar-val">28 MB</div>
-                </div>
-                <div class="bar-row" title="j2k: 41 MB, 39 times this decoder">
-                  <div class="bar-label">j2k</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:34.1%"></div></div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:24.9%"></div><div class="bar-fill" style="width:0.7%"></div></div>
                   <div class="bar-val">41 MB</div>
                 </div>
-                <div class="bar-row" title="OpenHTJ2K: 55 MB, 52 times this decoder">
-                  <div class="bar-label">OpenHTJ2K</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:45.6%"></div></div>
-                  <div class="bar-val">55 MB</div>
+                <div class="bar-row" title="OpenJPH: 68 MB, 28 MB of it in WebAssembly, 1.6 times this decoder">
+                  <div class="bar-label">OpenJPH</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:24.9%"></div><div class="bar-fill" style="width:17.1%"></div></div>
+                  <div class="bar-val">68 MB</div>
                 </div>
-                <div class="bar-row" title="nd-image-codecs: 121 MB, 114 times this decoder">
+                <div class="bar-row" title="j2k: 82 MB, 41 MB of it in WebAssembly, 2.0 times this decoder">
+                  <div class="bar-label">j2k</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:24.9%"></div><div class="bar-fill" style="width:25.6%"></div></div>
+                  <div class="bar-val">82 MB</div>
+                </div>
+                <div class="bar-row" title="OpenHTJ2K: 96 MB, 55 MB of it in WebAssembly, 2.3 times this decoder">
+                  <div class="bar-label">OpenHTJ2K</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:24.9%"></div><div class="bar-fill" style="width:34.2%"></div></div>
+                  <div class="bar-val">96 MB</div>
+                </div>
+                <div class="bar-row" title="nd-image-codecs: 162 MB, 121 MB of it in WebAssembly, 3.9 times this decoder">
                   <div class="bar-label">nd-image-codecs</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:100.0%"></div></div>
-                  <div class="bar-val">121 MB</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:24.9%"></div><div class="bar-fill" style="width:75.1%"></div></div>
+                  <div class="bar-val">162 MB</div>
                 </div>
               </div>
             </div>
@@ -271,21 +272,22 @@
             </div>
             <div>
               <h4>Memory for the same tile</h4>
+              <p class="key"><i class="shared"></i>file and image, 0.82 MB for each <i></i>WebAssembly</p>
               <div class="bar-chart">
-                <div class="bar-row ours" title="This decoder: 1.4 MB">
+                <div class="bar-row ours" title="This decoder: 2.2 MB, 1.4 MB of it in WebAssembly">
                   <div class="bar-label">This decoder</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:34.1%"></div></div>
-                  <div class="bar-val">1.4 MB</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:16.7%"></div><div class="bar-fill" style="width:28.4%"></div></div>
+                  <div class="bar-val">2.2 MB</div>
                 </div>
-                <div class="bar-row" title="libjxl: 3.9 MB, 2.8 times this decoder">
+                <div class="bar-row" title="libjxl: 4.7 MB, 3.9 MB of it in WebAssembly, 2.1 times this decoder">
                   <div class="bar-label">libjxl</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:94.6%"></div></div>
-                  <div class="bar-val">3.9 MB</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:16.7%"></div><div class="bar-fill" style="width:78.9%"></div></div>
+                  <div class="bar-val">4.7 MB</div>
                 </div>
-                <div class="bar-row" title="jxl-rs: 4.1 MB, 2.9 times this decoder">
+                <div class="bar-row" title="jxl-rs: 4.9 MB, 4.1 MB of it in WebAssembly, 2.2 times this decoder">
                   <div class="bar-label">jxl-rs</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:100.0%"></div></div>
-                  <div class="bar-val">4.1 MB</div>
+                  <div class="bar-track"><div class="bar-fill shared" style="width:16.7%"></div><div class="bar-fill" style="width:83.3%"></div></div>
+                  <div class="bar-val">4.9 MB</div>
                 </div>
               </div>
             </div>
@@ -354,8 +356,9 @@
             2268 × 1512, Chrome's own decoder is faster, apparently with several threads.
           </li>
           <li>
-            The HTJ2K decoder takes in the file and hands out the image in pieces, so neither is in its bar for memory. For this mammogram they need another 40 MB in JavaScript. Most of
-            the others hold both in WebAssembly memory, so their bars include them.
+            With every decoder the file and the image are in JavaScript. Most decoders hold both in WebAssembly memory as well. The HTJ2K decoder does not, because it takes in the file and
+            hands out the image in pieces. That saves 26 to 120 MB for the mammogram, but only 0.5 to 1.7 MB for a CT image. An app that uses the image directly in WebAssembly memory needs
+            one copy less with the others.
           </li>
           <li>The speed comes from the design, not from the language: a C++ copy of the first block decoder was 3 to 6% faster than the one in Blood.</li>
           <li>Of 251 random files from the public Imaging Data Commons, 245 could be converted, to 41% of their size. The other 6 have no image.</li>

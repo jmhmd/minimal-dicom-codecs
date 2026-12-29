@@ -63,7 +63,8 @@ Both decoders run as WebAssembly or native code.
 | Download, with brotli | 27 KB; nd-image-codecs: 34 KB, OpenJPH: 41 KB | 31 KB; libjxl: 241 KB |
 | Time to decode | OpenJPH takes 4.1 times as long without loss, 2.8 times with loss | libjxl takes 2.4 to 2.8 times as long |
 | Next fastest decoder | j2k takes 2.4 times as long without loss, OpenHTJ2K 1.8 times with loss | Chrome's own takes 1.3 to 2.6 times as long up to 640 × 480. At 2268 × 1512 it is faster, apparently with several threads |
-| Memory | 1.1 MB for a mammogram; OpenJPH: 28 MB | 1.4 MB for a tile of 512 × 512; libjxl: 3.9 MB |
+| Memory, with the file and the image | 41 MB for a mammogram; OpenJPH: 68 MB | 2.2 MB for a tile of 512 × 512; libjxl: 4.7 MB |
+| Of that in WebAssembly | 1.1 MB; OpenJPH: 28 MB | 1.4 MB; libjxl: 3.9 MB |
 | All numbers | [htj2k/BENCHMARKS.md](htj2k/BENCHMARKS.md) | [jxl/BENCHMARKS.md](jxl/BENCHMARKS.md) |
 
 For OpenJPH and libjxl each number is the best of several builds. The times are for one of many decodes in a row, as when a stack loads. The first decode after
@@ -81,8 +82,9 @@ Both decoders on the same tissue tiles of 512 × 512, averages of 12, which arri
 In five sets of color images from JPEG files, lossless HTJ2K decodes 1.1 to 1.9 times as fast as JPEG XL at full resolution, and 2 to 11 times as fast for
 subresolutions.
 
-- The HTJ2K decoder takes in the file and hands out the image in pieces, so neither is in the 1.1 MB. For this mammogram they need another 40 MB in JavaScript.
-  Most other decoders hold both in WebAssembly memory.
+- Memory: with every decoder the file and the image are in JavaScript, 40 MB for this mammogram. Most decoders hold both in WebAssembly memory as well. The
+  HTJ2K decoder does not, because it takes in the file and hands out the image in pieces. That saves 26 to 120 MB here, but only 0.5 to 1.7 MB for a CT image.
+  An app that uses the image directly in WebAssembly memory needs one copy less with the others.
 - One format is not enough. JPEG XL makes JPEG files 8 to 28% smaller, while HTJ2K without loss would make them 3 to 5 times as large. Decoding takes 1.2 to
   1.4 times as long as Chrome needs for the JPEG file. [More on that](jxl/README.md#one-format-or-two).
 - The speed comes from the design, not from the language: a C++ copy of the first block decoder was 3 to 6% faster than the one in Blood.

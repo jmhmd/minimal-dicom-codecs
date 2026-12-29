@@ -545,31 +545,38 @@
  "modules": {
   "jxl": {
    "brotli": 31321,
-   "memory": 1458176
+   "memory": 1458176,
+   "total": 2313011
   },
   "libjxl": {
    "brotli": 288479,
-   "memory": 4046848
+   "memory": 4046848,
+   "total": 4901683
   },
   "jsquash": {
    "brotli": 240869,
-   "memory": 18874368
+   "memory": 18874368,
+   "total": 19991347
   },
   "jxlrs": {
    "brotli": 357710,
-   "memory": 4276224
+   "memory": 4276224,
+   "total": 5131059
   },
   "oxide": {
    "brotli": 345262,
-   "memory": 8847360
+   "memory": 8847360,
+   "total": 9702195
   },
   "htj2k": {
    "brotli": 27083,
-   "memory": 901120
+   "memory": 901120,
+   "total": 1755858
   },
   "openjph": {
    "brotli": 91271,
-   "memory": 2637824
+   "memory": 2637824,
+   "total": 3492562
   }
  }
 }

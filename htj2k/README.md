@@ -26,33 +26,33 @@ is its SIMD build, compiled here from `27f647d8`. No phone was measured: see [On
 
 ### Memory
 
-MB of WebAssembly memory for one frame (`bench/memory.mjs`). *Used* counts the 16 KB pages that hold data after a decode, *reserved*
-all that was asked for. OpenJPH needs the coded frame there and leaves the whole image there, as its usual wrappers do. This one gets by with 256 KB of
-the frame at a time and a 64 KB stripe of the image. What the application itself keeps of either is not counted. The module in OpenJPH's own repository
-hands out single rows. It uses 3.4 times as much memory as this one, and is slower: see BENCHMARKS.md.
+MB for one frame (`bench/memory.mjs`). An application holds the coded frame and the image in JavaScript, whatever the decoder. OpenJPH needs the frame in
+WebAssembly memory as well, and leaves the whole image there, as its usual wrappers do. This one gets by with 256 KB of the frame at a time and a 64 KB
+stripe of the image. *WebAssembly* counts the 16 KB pages that hold data after a decode, *in all* adds the frame and the image.
 
-| | size | coded | used: this | OpenJPH | ratio | reserved: this | OpenJPH |
-|---|---|--:|--:|--:|--:|--:|--:|
-| CT1 | 512x512 | 0.2 | 0.6 | 1.6 | 0.36 | 0.6 | 4.7 |
-| MR1 | 512x512 | 0.2 | 0.6 | 1.7 | 0.37 | 0.7 | 4.8 |
-| NM1 | 256x1024 | 0.1 | 0.3 | 1.2 | 0.23 | 0.4 | 4.4 |
-| XA1 | 1024x1024 | 0.4 | 0.9 | 4.0 | 0.22 | 0.9 | 6.8 |
-| RG3 | 1760x1760 | 0.8 | 1.1 | 9.3 | 0.12 | 1.2 | 11.8 |
-| MG1 | 3064x4774 | 12.3 | 1.1 | 54.9 | 0.02 | 1.8 | 58.3 |
-| US1 | 640x480 RGB | 0.2 | 0.8 | 3.2 | 0.26 | 1.1 | 6.5 |
-| VL1 | 756x486 RGB | 0.3 | 1.2 | 3.9 | 0.32 | 1.3 | 7.0 |
-| MR2, lossy | 1024x1024 | 0.1 | 0.6 | 3.3 | 0.18 | 0.8 | 6.5 |
-| RG3, lossy | 1760x1760 | 0.04 | 0.9 | 7.6 | 0.12 | 1.1 | 11.0 |
-| XA1, lossy | 1024x1024 | 0.03 | 0.7 | 3.2 | 0.21 | 0.8 | 6.4 |
-| US1, lossy | 640x480 RGB | 0.2 | 0.9 | 3.3 | 0.28 | 1.2 | 6.6 |
-| VL1, lossy | 756x486 RGB | 0.2 | 1.3 | 3.9 | 0.33 | 1.4 | 6.9 |
+| | size | coded | image | WebAssembly: this | OpenJPH | in all: this | OpenJPH | ratio |
+|---|---|--:|--:|--:|--:|--:|--:|--:|
+| CT1 | 512x512 | 0.2 | 0.5 | 0.6 | 1.6 | 1.3 | 2.3 | 0.57 |
+| MR1 | 512x512 | 0.2 | 0.5 | 0.6 | 1.7 | 1.4 | 2.5 | 0.56 |
+| NM1 | 256x1024 | 0.1 | 0.5 | 0.3 | 1.2 | 0.9 | 1.8 | 0.50 |
+| XA1 | 1024x1024 | 0.4 | 2.0 | 0.9 | 4.0 | 3.3 | 6.4 | 0.52 |
+| RG3 | 1760x1760 | 0.8 | 5.9 | 1.1 | 9.3 | 7.9 | 16.0 | 0.49 |
+| MG1 | 3064x4774 | 12.3 | 27.9 | 1.1 | 54.9 | 41.2 | 95.1 | 0.43 |
+| US1 | 640x480 RGB | 0.2 | 0.9 | 0.8 | 3.2 | 1.9 | 4.2 | 0.45 |
+| VL1 | 756x486 RGB | 0.3 | 1.1 | 1.2 | 3.9 | 2.6 | 5.2 | 0.50 |
+| MR2, lossy | 1024x1024 | 0.1 | 2.0 | 0.6 | 3.3 | 2.7 | 5.4 | 0.50 |
+| RG3, lossy | 1760x1760 | 0.04 | 5.9 | 0.9 | 7.6 | 6.9 | 13.5 | 0.51 |
+| XA1, lossy | 1024x1024 | 0.03 | 2.0 | 0.7 | 3.2 | 2.7 | 5.2 | 0.52 |
+| US1, lossy | 640x480 RGB | 0.2 | 0.9 | 0.9 | 3.3 | 1.9 | 4.4 | 0.43 |
+| VL1, lossy | 756x486 RGB | 0.2 | 1.1 | 1.1 | 3.9 | 2.4 | 5.1 | 0.47 |
 
-The memory needed grows with the width of a frame, hardly with its height, and beyond 256 KB not with its coded size. Reserved pages that are never
-written cost address space, not memory.
-
-The engine needs memory too, mostly to optimise the module while the first frame decodes. In V8, one decode raised the peak size
-of the process by 5.7 MB for CT1 (OpenJPH: 9.4), 16.3 for RG3 (40.1) and 38.7 for MG1 (117.8), with the application's image
-in all of these.
+- **What it is good for:** large frames, and several workers, since WebAssembly memory never shrinks. For a CT image the difference is about 1 MB.
+- **Other ways to use a decoder:** an application that draws the image straight from WebAssembly memory needs no copy of it in JavaScript with OpenJPH. With
+  `decodeRows` the image does not have to be whole anywhere with this decoder. The module in OpenJPH's own repository hands out single rows, too: see
+  BENCHMARKS.md.
+- **What grows:** the WebAssembly memory grows with the width of a frame, hardly with its height, and beyond 256 KB not with its coded size.
+- **Cross-check:** decoding MG1 raised the peak size of the process by 42 MB with this decoder and by 96 with OpenJPH, and with the others also by what
+  BENCHMARKS.md says in all, give or take 3 MB. Only Cornerstone's package took 29 MB more. What the engine needs to optimise the module is not in these numbers.
 
 ### Speed
 
