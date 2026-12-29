@@ -69,6 +69,24 @@ td:first-child { color: var(--ink); }
 .data :is(th, td):not(:first-child) { width: 13%; text-align: right; }
 .data .ours { color: var(--accent); background: var(--accent-bg); font-weight: 600; }
 
+/* What becomes of each transfer syntax */
+.flow { display: grid; grid-template-columns: 290px minmax(0, 1fr) 270px; max-width: 860px; }
+.flow h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.flow h3 + h3 { grid-column: 3; padding-left: 17px; }
+.flow ul { margin: 0; padding: 0; list-style: none; }
+.flow span { font: 11.5px var(--mono); color: var(--ink-3); }
+.flow-from ul + ul { margin-top: 10px; }
+.flow-from li { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 22px; margin: 0; padding-right: 8px; font-size: 13px; color: var(--ink); white-space: nowrap; }
+.flow svg { display: block; width: 100%; fill: none; stroke: var(--accent); stroke-opacity: 0.55; }
+.flow path { vector-effect: non-scaling-stroke; }
+.flow path.kept { stroke: var(--bar); stroke-dasharray: 4 3; }
+.flow-to { position: relative; }
+.flow-to li { position: absolute; right: 0; left: 9px; margin: 0; padding: 7px 10px; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent-bg); font-size: 12.5px; line-height: 1.4; transform: translateY(-50%); }
+.flow-to li::before { content: ""; position: absolute; top: 50%; left: -10px; border: solid transparent; border-width: 5px 0 5px 9px; border-left-color: var(--accent); transform: translateY(-50%); }
+.flow-to b { color: var(--ink); font-size: 13.5px; }
+.flow-to .kept { border-color: var(--line-2); background: var(--subtle); }
+.flow-to .kept::before { border-left-color: var(--bar); }
+
 /* Bar graphs */
 .graphs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 48px; }
 .graphs > div { display: grid; grid-row: span 4; grid-template-rows: subgrid; }
@@ -112,6 +130,11 @@ td:first-child { color: var(--ink); }
   th, td { padding: 6px 5px; }
   .data :is(th, td) { padding: 6px 3px; font-size: 12px; }
   .data th { font-size: 11px; }
+  .flow { grid-template-columns: 196px minmax(0, 1fr) 108px; }
+  .flow-from li { padding-right: 4px; font-size: 11.5px; letter-spacing: -0.01em; }
+  .flow span { font-size: 10px; }
+  .flow-to li { padding: 5px 6px; font-size: 11px; }
+  .flow-to b { font-size: 12px; }
   #image { height: 320px; }
   pre { white-space: pre-wrap; }
 }

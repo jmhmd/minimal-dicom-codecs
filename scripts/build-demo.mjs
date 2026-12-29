@@ -115,6 +115,53 @@ const PARTS = {
   ]),
 };
 
+// What ingest() makes of each transfer syntax, as in FORMATS.md. The numbers follow 1.2.840.10008.1.2.
+const SYNTAXES = [
+  ["HTJ2K, lossless", ".4.202", "every pixel stays the same", [
+    ["Implicit VR Little Endian", ""], ["Explicit VR Little Endian", ".1"], ["Explicit VR Big Endian", ".2"], ["Encapsulated Uncompressed", ".1.98"],
+    ["Deflated Explicit VR", ".1.99"], ["Deflated Image Frame", ".8.1"], ["RLE Lossless", ".5"], ["JPEG Lossless", ".4.57"], ["JPEG Lossless SV1", ".4.70"],
+    ["JPEG-LS Lossless", ".4.80"], ["JPEG-LS Near-Lossless", ".4.81"], ["JPEG 2000 Lossless", ".4.90"], ["JPEG XL Lossless", ".4.110"],
+    ["HTJ2K Lossless", ".4.201"], ["HTJ2K Lossless RPCL", ".4.202"], ["JPEG Extended, 12 bits", ".4.51"],
+  ]],
+  ["JPEG XL", ".4.111", "the JPEG file can be rebuilt byte for byte", [
+    ["JPEG Extended, 8 bits", ".4.51"], ["JPEG Baseline", ".4.50"], ["JPEG XL Recompression", ".4.111"], ["JPEG XL, from a JPEG file", ".4.112"],
+  ]],
+  ["HTJ2K, lossy", ".4.203", "pixels within 1, from rounding", [["JPEG 2000", ".4.91"], ["HTJ2K", ".4.203"]]],
+  ["Deflate", ".1.99, .8.1", "every pixel stays the same", [["Segmentations, 1-bit images", ""], ["Floating-point maps", ""]]],
+  ["Not converted", "", "the file stays as it came", [
+    ["JPEG XL, from pixels", ".4.112"], ["JPEG 2000 Part 2", ".4.92–93"], ["JPIP", ".4.94–95, .4.204–205"],
+    ["Video and audio", ".4.100–108, .7"],
+  ]],
+];
+/** A line from each transfer syntax to its result. The results stand between the middle of their lines and an even distribution, so that they do not touch. */
+function flow(groups) {
+  const [ROW, GAP] = [22, 10], rows = groups.reduce((n, g) => n + g[3].length, 0), height = rows * ROW + (groups.length - 1) * GAP;
+  let top = 0;
+  const parts = groups.map(([name, uid, kept, from], i) => {
+    const middle = top + (from.length * ROW) / 2, to = Math.round((middle + ((i + 0.5) * height) / groups.length) / 2), last = i === groups.length - 1;
+    const lines = from.map((_, k) => top + (k + 0.5) * ROW).map((y) => `M0 ${y}C50 ${y} 50 ${to} 100 ${to}`).join("");
+    top += from.length * ROW + GAP;
+    return {
+      list: `
+              <ul aria-label="${last ? name : `Become ${name}`}">${from.map(([n, u]) => `<li>${n}<span>${u}</span></li>`).join("")}</ul>`,
+      path: `<path${last ? ' class="kept"' : ""} d="${lines}"/>`,
+      box: `
+              <li${last ? ' class="kept"' : ""} style="top:${to}px"><b>${name}</b> <span>${uid}</span><br>${kept}</li>`,
+    };
+  });
+  return `
+          <div class="flow">
+            <h3>Arrives as</h3><h3>Stored as</h3>
+            <div class="flow-from">${parts.map((p) => p.list).join("")}
+            </div>
+            <svg viewBox="0 0 100 ${height}" height="${height}" preserveAspectRatio="none" aria-hidden="true">${parts.map((p) => p.path).join("")}</svg>
+            <ul class="flow-to">${parts.map((p) => p.box).join("")}
+            </ul>
+          </div>
+          `;
+}
+PARTS.syntaxes = flow(SYNTAXES);
+
 const range = (values, digits) => `${Math.min(...values).toFixed(digits)} to ${Math.max(...values).toFixed(digits)}`;
 const mean = (found, who, some) => Math.exp(some.reduce((sum, id) => sum + Math.log(found[who].ms[id] / found.blood.ms[id]), 0) / some.length);
 const lead = (sizes) => pictures.flatMap(({ chrome }) => sizes.map((r) => chrome[`blood steps ${r}`] / chrome[`blood lossless ${r}`]));

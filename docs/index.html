@@ -95,19 +95,31 @@
     <section>
       <div class="wrap">
         <h2>What each image becomes</h2>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Arrives as</th><th>Stored as</th><th>What is kept</th></tr></thead>
-            <tbody>
-              <tr><td>CT, MR, X-ray and most other images, uncompressed or in an older format</td><td>HTJ2K</td><td>the pixels; those of lossy JPEG 2000 to within 1, from rounding</td></tr>
-              <tr><td>JPEG files with 8 bits, such as ultrasound and most pathology slides</td><td>JPEG XL</td><td>the JPEG file, byte for byte</td></tr>
-              <tr><td>HTJ2K, and JPEG XL made from JPEG files</td><td>the same format, coded again with the settings used here</td><td>the pixels, or the JPEG file</td></tr>
-              <tr><td>Segmentations (DICOM SEG) and floating-point maps</td><td>deflate, which browsers can read without a decoder</td><td>every pixel</td></tr>
-              <tr><td>Video, damaged files and a few rare kinds</td><td>not converted</td><td>the original</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="small"><a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md" target="_blank" rel="noopener">FORMATS.md</a> has the whole list, with the reasons.</p>
+        <!-- begin syntaxes -->
+          <div class="flow">
+            <h3>Arrives as</h3><h3>Stored as</h3>
+            <div class="flow-from">
+              <ul aria-label="Become HTJ2K, lossless"><li>Implicit VR Little Endian<span></span></li><li>Explicit VR Little Endian<span>.1</span></li><li>Explicit VR Big Endian<span>.2</span></li><li>Encapsulated Uncompressed<span>.1.98</span></li><li>Deflated Explicit VR<span>.1.99</span></li><li>Deflated Image Frame<span>.8.1</span></li><li>RLE Lossless<span>.5</span></li><li>JPEG Lossless<span>.4.57</span></li><li>JPEG Lossless SV1<span>.4.70</span></li><li>JPEG-LS Lossless<span>.4.80</span></li><li>JPEG-LS Near-Lossless<span>.4.81</span></li><li>JPEG 2000 Lossless<span>.4.90</span></li><li>JPEG XL Lossless<span>.4.110</span></li><li>HTJ2K Lossless<span>.4.201</span></li><li>HTJ2K Lossless RPCL<span>.4.202</span></li><li>JPEG Extended, 12 bits<span>.4.51</span></li></ul>
+              <ul aria-label="Become JPEG XL"><li>JPEG Extended, 8 bits<span>.4.51</span></li><li>JPEG Baseline<span>.4.50</span></li><li>JPEG XL Recompression<span>.4.111</span></li><li>JPEG XL, from a JPEG file<span>.4.112</span></li></ul>
+              <ul aria-label="Become HTJ2K, lossy"><li>JPEG 2000<span>.4.91</span></li><li>HTJ2K<span>.4.203</span></li></ul>
+              <ul aria-label="Become Deflate"><li>Segmentations, 1-bit images<span></span></li><li>Floating-point maps<span></span></li></ul>
+              <ul aria-label="Not converted"><li>JPEG XL, from pixels<span>.4.112</span></li><li>JPEG 2000 Part 2<span>.4.92–93</span></li><li>JPIP<span>.4.94–95, .4.204–205</span></li><li>Video and audio<span>.4.100–108, .7</span></li></ul>
+            </div>
+            <svg viewBox="0 0 100 656" height="656" preserveAspectRatio="none" aria-hidden="true"><path d="M0 11C50 11 50 121 100 121M0 33C50 33 50 121 100 121M0 55C50 55 50 121 100 121M0 77C50 77 50 121 100 121M0 99C50 99 50 121 100 121M0 121C50 121 50 121 100 121M0 143C50 143 50 121 100 121M0 165C50 165 50 121 100 121M0 187C50 187 50 121 100 121M0 209C50 209 50 121 100 121M0 231C50 231 50 121 100 121M0 253C50 253 50 121 100 121M0 275C50 275 50 121 100 121M0 297C50 297 50 121 100 121M0 319C50 319 50 121 100 121M0 341C50 341 50 121 100 121"/><path d="M0 373C50 373 50 301 100 301M0 395C50 395 50 301 100 301M0 417C50 417 50 301 100 301M0 439C50 439 50 301 100 301"/><path d="M0 471C50 471 50 405 100 405M0 493C50 493 50 405 100 405"/><path d="M0 525C50 525 50 498 100 498M0 547C50 547 50 498 100 498"/><path class="kept" d="M0 579C50 579 50 601 100 601M0 601C50 601 50 601 100 601M0 623C50 623 50 601 100 601M0 645C50 645 50 601 100 601"/></svg>
+            <ul class="flow-to">
+              <li style="top:121px"><b>HTJ2K, lossless</b> <span>.4.202</span><br>every pixel stays the same</li>
+              <li style="top:301px"><b>JPEG XL</b> <span>.4.111</span><br>the JPEG file can be rebuilt byte for byte</li>
+              <li style="top:405px"><b>HTJ2K, lossy</b> <span>.4.203</span><br>pixels within 1, from rounding</li>
+              <li style="top:498px"><b>Deflate</b> <span>.1.99, .8.1</span><br>every pixel stays the same</li>
+              <li class="kept" style="top:601px"><b>Not converted</b> <span></span><br>the file stays as it came</li>
+            </ul>
+          </div>
+          <!-- end syntaxes -->
+        <p class="small">
+          All transfer syntaxes of DICOM 2026e except retired ones, of which only Big Endian is shown. The numbers follow 1.2.840.10008.1.2, which alone stands for Implicit VR Little Endian.
+          Segmentations and 1-bit images can arrive in any lossless syntax of the first group. HTJ2K and JPEG XL are coded again so that all files have the same settings. A few rare kinds of images are not converted either:
+          <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md" target="_blank" rel="noopener">FORMATS.md</a> has the whole list, with the reasons.
+        </p>
       </div>
     </section>
 
