@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>minimal-dicom-codecs</title>
-  <meta name="description" content="A research project on showing DICOM images in browsers: conversion to HTJ2K or JPEG XL, and small WebAssembly decoders for both.">
+  <meta name="description" content="An experimental pipeline for compressing DICOM images with only HTJ2K and JPEG XL, and small, fast decoders for both.">
   <link rel="stylesheet" href="style.css">
   <style>
-    .plain-list { max-width: 860px; }
+    .plain-list, .summary p { max-width: 860px; }
+    .summary p { margin: 0 0 12px; color: var(--ink-2); }
+    .summary p:last-child { margin: 0; }
     .words th, .words td { text-align: left; vertical-align: top; white-space: normal; }
     .words td { color: var(--ink-2); font-size: 13.5px; }
     .words td:first-child { color: var(--ink); }
@@ -31,10 +33,6 @@
     <div class="wrap head-row">
       <div>
         <h1>minimal-dicom-codecs</h1>
-        <p class="tagline">
-          A research project on showing DICOM images in browsers with as few features as possible. Images are converted to one of two formats when they arrive, HTJ2K or
-          JPEG XL, and the decoders read little else. The question is how small and fast they can get that way.
-        </p>
       </div>
       <nav class="nav" aria-label="Pages">
         <a href="htj2k/">HTJ2K decoder</a>
@@ -46,6 +44,22 @@
 
   <main>
     <section class="section">
+      <div class="wrap summary">
+        <p>
+          An experimental, opinionated pipeline for compressing DICOM images, with a focus on simplicity and speed. It uses only two modern codecs, HTJ2K and JPEG XL. Because every
+          converted image is in one of these two formats, the decoders support only the features they need and can be heavily optimized for speed and size. They are written in
+          <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>, a new language chosen as an experiment for its type and memory safety, its focus on performance
+          and its ease of use by coding agents.
+        </p>
+        <p>
+          HTJ2K is preferred for lossless compression because it decodes fast and needs only part of a file for a subresolution. Lossy JPEG images, such as most digital pathology slides
+          and some color ultrasound, are the exception. As HTJ2K they would either go through a second round of loss or, to keep every pixel, become several times as large. JPEG XL
+          repacks them into smaller files without further loss, and adds progressive decoding. The tradeoff is slower decoding than HTJ2K.
+        </p>
+      </div>
+    </section>
+
+    <section class="section border-top">
       <div class="wrap notes-layout">
         <div>
           <h2>Goals</h2>
@@ -97,7 +111,7 @@
             images</a> and on <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/PATHOLOGY-RESEARCH.md" target="_blank" rel="noopener">formats for pathology slides</a>.
           </li>
         </ul>
-        <p class="small">Both decoders are written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a> and run as WebAssembly or native code.</p>
+        <p class="small">Both decoders run as WebAssembly or native code.</p>
       </div>
     </section>
 
@@ -110,7 +124,7 @@
             <tbody>
               <tr><td>CT, MR, X-ray and most other images, uncompressed or in an older format</td><td>HTJ2K</td><td>the pixels; those of lossy JPEG 2000 to within 1, from rounding</td></tr>
               <tr><td>JPEG files with 8 bits, such as ultrasound and most pathology slides</td><td>JPEG XL</td><td>the JPEG file, byte for byte</td></tr>
-              <tr><td>Video, masks, floating-point numbers, damaged files</td><td>not converted</td><td>the original</td></tr>
+              <tr><td>Video, segmentations (DICOM SEG), floating-point numbers, damaged files</td><td>not converted</td><td>the original</td></tr>
             </tbody>
           </table>
         </div>
@@ -305,9 +319,10 @@
             takes <span data-number="jpeg-slower">1.3 to 1.5 times</span> as long as Chrome needs for the JPEG file. At the same file size HTJ2K decodes up to 1.5 times as fast as JPEG XL at full
             resolution, and 2 to 13 times as fast for subresolutions.
           </li>
-          <li>The speed comes from the design, not from the language. A C++ copy of the first block decoder was 3 to 6% faster than the one in Blood. Blood is used for its memory safety.</li>
+          <li>The speed comes from the design, not from the language: a C++ copy of the first block decoder was 3 to 6% faster than the one in Blood.</li>
           <li>
-            Of 251 random files from the public Imaging Data Commons, 232 could be converted, to 46% of their size. The others were masks, held floating-point numbers or had no image.
+            Of 251 random files from the public Imaging Data Commons, 212 could be converted, to 42% of their size. The others were segmentations, held floating-point numbers or had no
+            image.
           </li>
         </ul>
       </div>

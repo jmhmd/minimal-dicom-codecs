@@ -14,9 +14,9 @@ const [JXL_FROM_JPEG, JXL] = [`${UID}.4.111`, `${UID}.4.112`];
 const [BIG_ENDIAN, IN_FRAGMENTS] = [`${UID}.2`, `${UID}.1.98`];
 const PLAIN = [UID, `${UID}.1`, `${UID}.1.99`, BIG_ENDIAN, IN_FRAGMENTS];
 const VIDEO = /^1\.2\.840\.10008\.1\.2\.(4\.10\d|7\.\d+)/;
-const SLIDE = "1.2.840.10008.5.1.4.1.1.77.1.6";
+const SLIDE = "1.2.840.10008.5.1.4.1.1.77.1.6", SEGMENTATIONS = ["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"];
 
-const [SOP_CLASS, SYNTAXES] = [0x00080016, 0x00083002];
+const [SOP_CLASS, MODALITY, SYNTAXES] = [0x00080016, 0x00080060, 0x00083002];
 const [SAMPLES, PHOTOMETRIC, PLANAR, FRAMES, ROWS, COLUMNS] = [0x00280002, 0x00280004, 0x00280006, 0x00280008, 0x00280010, 0x00280011];
 const [ALLOCATED, STORED, HIGH, SIGNED, LOSSY, RATIO, METHOD] = [0x00280100, 0x00280101, 0x00280102, 0x00280103, 0x00282110, 0x00282112, 0x00282114];
 const OFFSETS = [0x7fe00001, 0x7fe00002, 0x7fe00003];
@@ -47,6 +47,8 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     if (VIDEO.test(syntax)) reject("video", "video stays as it is");
     if (file.float) reject("float", "the pixels are floating-point numbers");
     if (!pixels) reject("no-image", "the file has no pixels");
+    // Some programs store them as CT images, with nothing but the modality to tell.
+    if (get(MODALITY) === "SEG" || SEGMENTATIONS.includes(get(SOP_CLASS))) reject("segmentation", "segmentations stay as they are");
     const image = {
       file, set, syntax,
       count: Math.max(1, Number(get(FRAMES)) || 1),
@@ -63,7 +65,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     };
     const { width, height, components } = image;
     if (!width || !height) reject("header", "the file does not say how large the image is");
-    if (image.allocated === 1) reject("one-bit", "masks of 1 bit are smaller with other compression");
+    if (image.allocated === 1) reject("one-bit", "images of 1 bit are smaller with other compression");
     if (width > MOST || height > MOST || width * height * components > MOST_SAMPLES)
       reject("too-large", `the decoders do not take ${width} x ${height} pixels`);
     if (components !== 1 && components !== 3) reject("colour", `${components} values for each pixel are neither grey nor colour`);

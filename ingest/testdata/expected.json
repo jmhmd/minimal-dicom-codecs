@@ -1157,5 +1157,17 @@
 "vr": "OB"
 }
 }
+},
+"segmentation": {
+"reason": "segmentation"
+},
+"segmentation-fractional": {
+"reason": "segmentation"
+},
+"label-map": {
+"reason": "segmentation"
+},
+"label-map-as-ct": {
+"reason": "segmentation"
 }
 }

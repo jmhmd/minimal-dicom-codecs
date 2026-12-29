@@ -59,7 +59,7 @@ For long clips `ingest(file, { save: (frame, index) => … })` hands over each f
   files without loss, colours that a JPEG file does not name, and [more](src/images.mjs).
 - **The header** follows the pixels. What was ever lossy stays marked as lossy, or gets marked if it was not.
 
-An image that cannot be converted never throws, it gives `rejected` with one of 16 [reasons](src/index.d.mts). What does throw is everything that is not about
+An image that cannot be converted never throws, it gives `rejected` with one of 17 [reasons](src/index.d.mts). What does throw is everything that is not about
 the image, for example if a module cannot be loaded.
 
 ## The codecs
@@ -142,9 +142,9 @@ following went through it:
 
 - 710 public files from the test collections of GDCM, pydicom and pylibjpeg, natively and in WebAssembly. The pixels agree with [other
   decoders](#the-codecs), and the headers with what pydicom reads, but for a few broken files.
-- 251 files from random series of the public Imaging Data Commons, of 17 kinds and from 66 collections, natively and in WebAssembly. 232 were converted, to
-  46% of their size; the other 19 are masks of 1 bit, floating-point numbers or have no image. Other programs find the same pixels in old and new files, looking
-  at up to five frames each, and the same headers.
+- 251 files from random series of the public Imaging Data Commons, of 17 kinds and from 66 collections, natively and in WebAssembly. 212 were converted, to
+  42% of their size; the others are 31 segmentations, 2 with floating-point numbers and 6 without an image. Other programs find the same pixels in old and new
+  files, looking at up to five frames each, and the same headers.
 - 41 whole files of public slides, with up to 702 tiles, and 897 single tiles.
 - Over a million damaged files. Each gave a result or a reason, in at most 0.4 seconds.
 - 13 codecs that go wrong on purpose. None got a wrong image through.

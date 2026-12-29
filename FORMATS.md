@@ -1,7 +1,7 @@
 # What each DICOM image format becomes
 
 What to store an incoming image as so that the two decoders here can show it, and what to leave as it came. In short: images without loss become HTJ2K
-without loss, JPEG files are packed as JPEG XL, and what fits neither stays as it is. [`ingest()`](ingest/README.md) does all of this.
+without loss, JPEG files are packed as JPEG XL, and segmentations and what fits neither stay as they are. [`ingest()`](ingest/README.md) does all of this.
 
 ## Converted
 
@@ -51,7 +51,8 @@ The last column is the reason that `ingest()` gives.
 | Floating-point numbers, as in parametric maps | the decoder has whole numbers only | `float` |
 | Grey values that need more than 25 bits | the decoder refuses some from 26 bits on and nearly all above 30, so it is tried first | `too-many-bits` |
 | Colour with more than 16 bits for each channel | the decoder refuses it; seen only in test images | `too-many-bits` |
-| Masks of 1 bit (segmentations) | they work, but take 1.8 times the bytes of deflate: better `.8.1` or `.1.99` | `one-bit` |
+| Segmentations (DICOM SEG): masks of 1 bit, fractional ones of 8 bits, label maps | HTJ2K takes 1.8 to 3.5 times the bytes of deflate, and lower resolutions of a label map show labels that are not there. Better `.8.1` or `.1.99` | `segmentation` |
+| Other images of 1 bit | HTJ2K takes more bytes than deflate here too | `one-bit` |
 | JPEG with 4:1:1 colour or arithmetic coding | libjxl cannot pack it | `jpeg-kind` |
 | JPEG whose two colour channels differ in size | libjxl packs it, but the decoder refuses it | `jpeg-kind` |
 | CMYK, or colour with negative numbers | libjxl cannot pack the first, and the second was left out; none seen | `colour` |
@@ -65,7 +66,7 @@ The last column is the reason that `ingest()` gives.
 | Damaged files, private transfer syntaxes, and files without an image | | `damaged`, `syntax`, `no-image`, `not-dicom` |
 
 Most of these can still be shown: decode them on the server and send the pixels as HTJ2K without loss. That does not work for the first three rows, for
-images that are too large, and for video. Cornerstone's loader also reads JPEG, JPEG-LS and JPEG 2000 itself.
+images that are too large, and for video, and with label maps only at full resolution. Cornerstone's loader also reads JPEG, JPEG-LS and JPEG 2000 itself.
 
 ## Rules for the converter
 
@@ -90,6 +91,8 @@ images that are too large, and for video. Cornerstone's loader also reads JPEG, 
 10. **Count the parts of JPEG 2000 files.** If the header counts too few, OpenJPEG leaves out the last one, also without a warning.
 11. **Tell libjxl about red, green and blue.** If DICOM says RGB but the JPEG file does not, libjxl takes the three for brightness and colour differences. An
     "Adobe" mark in the JPEG file prevents that.
+12. **Recognize segmentations by their class or their modality.** A few are stored as CT images, with only the modality `SEG` to tell: 12 of 228,920 series in the
+    Imaging Data Commons.
 
 ## What this rests on
 
@@ -104,6 +107,10 @@ for 8-bit JPEG are from [the benchmarks](jxl/README.md), and the +11% for JPEG 2
 [slides](PATHOLOGY-RESEARCH.md#from-jpeg-2000-to-htj2k-without-loss).
 
 710 of these files went through `ingest()` later, among them that JPEG file, which is right there. [More on that](ingest/README.md#building-and-checking).
+
+31 public segmentations were compared with deflate. HTJ2K took 1.8 times its bytes for 11 with 1 bit, 2 times for 2 that came as JPEG-LS, and 3.5 times for 18
+uncompressed ones with 8 or 16 bits. Those 18 would still have become 85% smaller than they came, but 96% with deflate. In five label maps, 0.1 to 10% of the
+pixels at edges had a label at half size that is not there at full size.
 
 The rows that nearly double are rare in public data: of 473,000 image series in the Imaging Data Commons, without slides and masks, 152 were 12-bit JPEG and
 none near-lossless JPEG-LS.

@@ -14,7 +14,7 @@ from pydicom.pixels.encoders import RLELosslessEncoder
 from pydicom.uid import RLELossless
 
 OUT, UID = Path(__file__).resolve().parent.parent / "ingest/testdata", "1.2.840.10008.1.2"
-SECONDARY, SLIDE = "1.2.840.10008.5.1.4.1.1.7", "1.2.840.10008.5.1.4.1.1.77.1.6"
+CLASS = "1.2.840.10008.5.1.4.1.1"; CT, SECONDARY, SEGMENTATION, LABEL_MAP, SLIDE = f"{CLASS}.2", f"{CLASS}.7", f"{CLASS}.66.4", f"{CLASS}.66.7", f"{CLASS}.77.1.6"
 y, x = np.mgrid[:50, :75]; random = np.random.default_rng(1)
 ct = (1900 * np.sin(x / 9) * np.cos(y / 7) + random.normal(0, 15, x.shape)).astype(np.int16)  # 12 bits with a sign
 cr, grey = (ct + 2048).astype(np.uint16), ((ct + 2048) >> 4).astype(np.uint8)
@@ -200,6 +200,13 @@ for charset, person in names: i = Dataset(); i.SpecificCharacterSet = charset.sp
 d.add_new(0x00081140, "SQ", items); d.add_new(0x00081115, "SQ", []); d.add_new(0x00400555, "SQ", [Dataset(), Dataset()]); d.add_new(0xfffcfffc, "OB", bytes(100)); d.add_new(0x7fe10010, "LO", "TEST"); d.add_new(0x7fe11001, "OB", bytes(6))
 d[0x00081140].is_undefined_length = True; d.save_as(OUT / "header.dcm"); becomes("header", "uncompressed", ".4.202", ct); read = dcmread(OUT / "header.dcm")
 expected["header"]["metadata"] = {k: v for k, v in json.loads(read.to_json()).items() if k not in ("7FE00010", "FFFCFFFC")}
+
+# ---- segmentations, which all but the first could be converted. The last two are only recognized by their class and by their modality
+labels = np.digitize(cr, [1000, 2000, 3000]).astype(np.uint8); chance = np.where(labels == 3, grey, 0).astype(np.uint8)
+file("segmentation", ".1", np.packbits(labels == 3, bitorder="little").tobytes(), grey, 1, BitsAllocated=1, Modality="SEG", SOPClassUID=SEGMENTATION); refused("segmentation", "segmentation")
+file("segmentation-fractional", ".4.80", [ic.jpegls_encode(chance, 0)], chance, 8, Modality="SEG", SOPClassUID=SEGMENTATION); refused("segmentation-fractional", "segmentation")
+file("label-map", ".1.99", labels.tobytes(), labels, 8, SOPClassUID=LABEL_MAP); refused("label-map", "segmentation")
+wide = labels.astype(np.uint16); file("label-map-as-ct", ".1", wide.tobytes(), wide, 16, Modality="SEG", SOPClassUID=CT); refused("label-map-as-ct", "segmentation")
 
 (OUT / "expected.json").write_text(json.dumps(expected, indent=0, ensure_ascii=False) + "\n")
 print(len(expected), "files,", sum(f.stat().st_size for f in OUT.iterdir()) // 1000, "KB")

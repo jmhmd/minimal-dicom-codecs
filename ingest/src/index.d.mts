@@ -11,7 +11,9 @@ export type Reason =
   /** What the header says does not go with the image data, or frames are of different kinds. */
   | "header"
   | "float"
-  /** Masks of 1 bit are smaller with other compression. */
+  /** Smaller with deflate, and lower resolutions of a label map would show labels that are not there. */
+  | "segmentation"
+  /** Other images of 1 bit, which are smaller with deflate too. */
   | "one-bit"
   /** Grey values that need more than 25 bits, or colour with more than 16 for each channel. */
   | "too-many-bits"
