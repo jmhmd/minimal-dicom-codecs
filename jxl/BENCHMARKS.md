@@ -1,7 +1,7 @@
 # Benchmarks of the JPEG XL decoder
 
 Written by `node bench/jxl/compare.mjs`, which measures everything again. Do not edit. [README.md](README.md#results) says what follows from it.
-Last runs, UTC: native 2026-12-28 05:02, wasm 2026-12-28 05:03, chrome 2026-12-28 05:08, safari 2026-12-28 05:06, modules 2026-12-28 05:06. On Apple M2, node 26.8.2, Darwin 27.2.0. One thread each, except for Chrome's own decoders.
+Last runs, UTC: native 2026-12-28 05:02, wasm 2026-12-28 05:03, chrome 2026-12-29 14:48, safari 2026-12-28 05:06, modules 2026-12-29 14:49. On Apple M2, node 26.8.2, Darwin 27.2.0. One thread each, except for Chrome's own decoders.
 
 ## The pictures
 
@@ -67,7 +67,7 @@ jxl-oxide works out its tables anew for every picture, which takes it about 15 m
 | HTJ2K, lossless: **this repo's** | 0.323 | 1.14 | 0.278 | 0.855 | 14.2 |
 | HTJ2K, lossless: OpenJPH | 1.03 | 4.52 | 1.10 | 3.64 | 58.5 |
 
-| smaller sizes, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
+| subresolutions, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
 |---|--:|--:|--:|--:|--:|
 | 1:2, JPEG XL with steps: **this repo's** | 0.264 | 1.45 | 0.210 | 0.879 | 18.2 |
 | 1:4, JPEG XL with steps: **this repo's** | 0.190 | 0.852 | 0.142 | 0.556 | 10.7 |
@@ -98,32 +98,35 @@ the largest takes them less time than libjxl needs natively.
 
 | full size, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
 |---|--:|--:|--:|--:|--:|
-| JPEG XL with steps: **this repo's** | 0.344 | 1.86 | 0.322 | 1.57 | 23.2 |
-| JPEG XL with steps: libjxl | 0.819 | 4.39 | 0.827 | 4.17 | 58.6 |
-| JPEG XL with steps: jxl-rs | 0.869 | 4.99 | 0.870 | 4.20 | 65.7 |
-| JPEG XL with steps: jxl-oxide | 17.5 | 26.0 | 18.0 | 26.3 | 152.5 |
-| JPEG XL with steps: jSquash | 4.27 | 19.2 | 5.20 | 21.5 | 253.7 |
-| JPEG XL with steps: Chrome's own | 0.769 | 2.68 | 0.783 | 2.05 | 20.4 |
-| JPEG XL, plain: **this repo's** | 0.287 | 1.52 | 0.255 | 1.34 | 20.6 |
-| JPEG XL, plain: libjxl | 0.696 | 3.97 | 0.707 | 3.77 | 53.8 |
-| JPEG XL, plain: Chrome's own | 0.623 | 2.31 | 0.640 | 1.77 | 17.6 |
-| JPEG XL with steps, gradient: **this repo's** | 0.317 | 1.74 | 0.302 | 1.43 | 21.3 |
-| JPEG XL with steps, gradient: libjxl | 0.781 | 4.13 | 0.800 | 3.90 | 52.4 |
-| JPEG XL with steps, gradient: Chrome's own | 0.696 | 2.38 | 0.730 | 1.78 | 15.5 |
+| JPEG XL with steps: **this repo's** | 0.344 | 1.86 | 0.323 | 1.57 | 23.2 |
+| JPEG XL with steps: libjxl | 0.823 | 4.39 | 0.830 | 4.20 | 58.7 |
+| JPEG XL with steps: jxl-rs | 0.869 | 5.00 | 0.873 | 4.20 | 65.6 |
+| JPEG XL with steps: jxl-oxide | 17.5 | 26.0 | 18.1 | 26.4 | 153.1 |
+| JPEG XL with steps: jSquash | 4.26 | 19.3 | 5.20 | 21.5 | 250.5 |
+| JPEG XL with steps: Chrome's own | 0.773 | 2.72 | 0.823 | 2.10 | 20.4 |
+| JPEG XL, plain: **this repo's** | 0.287 | 1.52 | 0.257 | 1.34 | 20.4 |
+| JPEG XL, plain: libjxl | 0.704 | 3.97 | 0.703 | 3.77 | 53.7 |
+| JPEG XL, plain: Chrome's own | 0.658 | 2.34 | 0.657 | 1.80 | 18.9 |
+| JPEG XL with steps, gradient: **this repo's** | 0.317 | 1.73 | 0.302 | 1.43 | 21.3 |
+| JPEG XL with steps, gradient: libjxl | 0.785 | 4.15 | 0.797 | 3.90 | 52.3 |
+| JPEG XL with steps, gradient: Chrome's own | 0.712 | 2.41 | 0.743 | 1.82 | 16.4 |
 | HTJ2K, same size: **this repo's** | 0.250 | 1.50 | 0.248 | 1.13 | 19.0 |
-| HTJ2K, same size: OpenJPH | 0.731 | 4.02 | 0.790 | 3.77 | 51.5 |
-| HTJ2K, lossless: **this repo's** | 0.319 | 1.12 | 0.270 | 0.833 | 14.0 |
-| HTJ2K, lossless: OpenJPH | 1.02 | 4.49 | 1.10 | 3.63 | 58.6 |
-| JPEG: Chrome's own | 0.275 | 1.36 | 0.222 | 1.13 | 18.4 |
+| HTJ2K, same size: OpenJPH | 0.731 | 4.02 | 0.790 | 3.77 | 52.6 |
+| HTJ2K, lossless: **this repo's** | 0.317 | 1.12 | 0.270 | 0.833 | 14.3 |
+| HTJ2K, lossless: OpenJPH | 1.02 | 4.49 | 1.10 | 3.63 | 59.4 |
+| JPEG: Chrome's own | 0.283 | 1.38 | 0.230 | 1.19 | 16.5 |
 
-| smaller sizes, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
+| subresolutions, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
 |---|--:|--:|--:|--:|--:|
-| 1:2, JPEG XL with steps: **this repo's** | 0.258 | 1.40 | 0.205 | 0.858 | 17.4 |
-| 1:4, JPEG XL with steps: **this repo's** | 0.185 | 0.833 | 0.138 | 0.533 | 10.4 |
+| 1:2, JPEG XL with steps: **this repo's** | 0.258 | 1.41 | 0.205 | 0.850 | 17.4 |
+| 1:4, JPEG XL with steps: **this repo's** | 0.183 | 0.833 | 0.138 | 0.533 | 10.3 |
 | 1:8, JPEG XL with steps: **this repo's** | 0.065 | 0.265 | 0.047 | 0.217 | 3.20 |
-| 1:2, HTJ2K, same size: **this repo's** | 0.113 | 0.508 | 0.090 | 0.350 | 6.30 |
+| 1:2, HTJ2K, same size: **this repo's** | 0.113 | 0.508 | 0.089 | 0.350 | 6.30 |
 | 1:4, HTJ2K, same size: **this repo's** | 0.044 | 0.130 | 0.033 | 0.102 | 1.43 |
-| 1:8, HTJ2K, same size: **this repo's** | 0.017 | 0.042 | 0.015 | 0.035 | 0.357 |
+| 1:8, HTJ2K, same size: **this repo's** | 0.018 | 0.041 | 0.015 | 0.036 | 0.355 |
+| 1:2, HTJ2K, lossless: **this repo's** | 0.095 | 0.297 | 0.087 | 0.248 | 3.60 |
+| 1:4, HTJ2K, lossless: **this repo's** | 0.033 | 0.090 | 0.032 | 0.078 | 0.973 |
+| 1:8, HTJ2K, lossless: **this repo's** | 0.014 | 0.032 | 0.014 | 0.029 | 0.283 |
 
 ## In Safari's engine
 
@@ -137,7 +140,7 @@ The same modules in JavaScriptCore on the same machine, without a browser. iPhon
 | HTJ2K, same size: **this repo's** | 0.245 | 1.46 | 0.245 | 1.12 | 18.6 |
 | HTJ2K, lossless: **this repo's** | 0.321 | 1.15 | 0.275 | 0.857 | 14.5 |
 
-| smaller sizes, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
+| subresolutions, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
 |---|--:|--:|--:|--:|--:|
 | 1:2, JPEG XL with steps: **this repo's** | 0.265 | 1.41 | 0.211 | 0.867 | 17.4 |
 | 1:4, JPEG XL with steps: **this repo's** | 0.198 | 0.873 | 0.148 | 0.573 | 10.9 |
@@ -157,7 +160,7 @@ The same modules in JavaScriptCore on the same machine, without a browser. iPhon
 
 ## Native
 
-libjxl `191cf7e1`, jxl-rs 0.8.0, jxl-oxide 0.12.6, OpenJPH 0.33.0 and libjpeg-turbo 3.2.1, compiled for this machine. libjxl has no smaller sizes: the time at 1:8 is that of
+libjxl `191cf7e1`, jxl-rs 0.8.0, jxl-oxide 0.12.6, OpenJPH 0.33.0 and libjpeg-turbo 3.2.1, compiled for this machine. libjxl has no subresolutions: the time at 1:8 is that of
 its first preview, at full size. libjpeg-turbo has them, but needs the whole file for each.
 
 | full size, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
@@ -178,7 +181,7 @@ its first preview, at full size. libjpeg-turbo has them, but needs the whole fil
 | HTJ2K, lossless: OpenJPH | 0.828 | 4.46 | 0.827 | 2.87 | 59.0 |
 | JPEG: libjpeg-turbo | 0.149 | 0.961 | 0.105 | 0.748 | 12.5 |
 
-| smaller sizes, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
+| subresolutions, ms | slide tiles, 240 and 256 px | tissue tiles, 512 px | ultrasound, 320 x 240 | ultrasound, 640 x 480 | tissue, 2268 x 1512 |
 |---|--:|--:|--:|--:|--:|
 | 1:2, JPEG XL with steps: **this repo's** | 0.193 | 1.05 | 0.149 | 0.647 | 13.2 |
 | 1:4, JPEG XL with steps: **this repo's** | 0.142 | 0.653 | 0.102 | 0.418 | 8.24 |
@@ -211,12 +214,12 @@ and in brackets how much is reserved.
 
 |  | module, KB | download with gzip, KB | with brotli, KB | first picture, ms | memory for the tile, MB | for 2268 x 1512, MB |
 |---|--:|--:|--:|--:|--:|--:|
-| JPEG XL: **this repo's** | 80.2 | 36.7 | 31.4 | 6.0 | 1.4 (5.5) | 12.0 (15.9) |
-| JPEG XL: libjxl | 1093 | 391 | 288 | 25.0 | 3.9 (16.3) | 33.7 (40.3) |
-| JPEG XL: jSquash | 849 | 328 | 241 | 52.1 | 18.0 (23.2) | 124.8 (147.9) |
+| JPEG XL: **this repo's** | 80.2 | 36.7 | 31.3 | 6.0 | 1.4 (5.5) | 12.0 (15.9) |
+| JPEG XL: libjxl | 1093 | 391 | 288 | 25.1 | 3.9 (16.3) | 33.7 (40.3) |
+| JPEG XL: jSquash | 849 | 328 | 241 | 52.8 | 18.0 (23.2) | 124.8 (147.9) |
 | JPEG XL: jxl-rs | 1409 | 470 | 358 | 52.8 | 4.1 (5.3) | 15.8 (17.6) |
-| JPEG XL: jxl-oxide | 1324 | 521 | 345 | 83.4 | 8.4 (10.0) | 95.3 (100.8) |
-| HTJ2K: **this repo's** | 53.9 | 30.2 | 26.5 | 5.1 | 0.9 (0.9) | 3.0 (3.3) |
+| JPEG XL: jxl-oxide | 1324 | 521 | 345 | 83.0 | 8.4 (10.0) | 95.3 (100.8) |
+| HTJ2K: **this repo's** | 55.1 | 30.8 | 27.1 | 5.2 | 0.9 (0.9) | 3.0 (3.3) |
 | HTJ2K: OpenJPH | 300 | 112 | 91.3 | 16.6 | 2.5 (50.0) | 17.8 (50.0) |
 
 Downloads include the JavaScript that belongs to the module.

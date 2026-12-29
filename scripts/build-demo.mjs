@@ -1,73 +1,50 @@
-// Brings the pages in docs/ up to date (for GitHub Pages or local HTTP serving). The HTJ2K demo gets the compiled wasm module, JS host, NOTICE,
-// six compact medical HTJ2K sample frames, and the latest benchmark run; the landing page the numbers in its text.
+// Brings the pages in docs/ up to date (for GitHub Pages or local HTTP serving): the modules, hosts and samples of the demos, and from the benchmarks every
+// graph, table and number.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
-const SAMPLES = [
-  { id: "CT1", file: "CT1.j2c", src: ".tools/refs/openjphjs/test/fixtures/j2c/CT1.j2c", label: "CT Scan", kind: "Lossless 5/3 · 16-bit signed", note: "Chest CT (512×512, signed)" },
-  { id: "MR1", file: "MR1.j2c", src: ".tools/refs/openjphjs/test/fixtures/j2c/MR1.j2c", label: "MRI Brain", kind: "Lossless 5/3 · 16-bit signed", note: "Brain MR (512×512, high dynamic range)" },
-  { id: "RG3", file: "RG3.j2c", src: ".tools/refs/openjphjs/test/fixtures/j2c/RG3.j2c", label: "X-Ray", kind: "Lossless 5/3 · 16-bit", note: "Chest radiograph (1760×1760, 868 KB lossless)" },
-  { id: "RG3_lossy", file: "RG3_lossy.j2c", src: "build/lossy/RG3_lossy.j2c", label: "X-Ray 9/7", kind: "Lossy 9/7 · 16-bit", note: "Same 1760×1760 radiograph in 38.5 KB (22× smaller)" },
-  { id: "US1", file: "US1.j2c", src: ".tools/refs/openjphjs/test/fixtures/j2c/US1.j2c", label: "Ultrasound", kind: "Lossless 5/3 · 8-bit RGB", note: "Color ultrasound with RCT color transform (640×480)" },
-  { id: "VL1", file: "VL1.j2c", src: ".tools/refs/openjphjs/test/fixtures/j2c/VL1.j2c", label: "Endoscopy", kind: "Lossless 5/3 · 8-bit RGB", note: "Visible-light clinical color frame (756×486)" },
-];
-
-const FRAMES_META = [
-  { id: "CT1", size: "512×512", format: "16-bit signed", codedMB: 0.19, bpp: 5.65 },
-  { id: "XA1", size: "1024×1024", format: "16-bit", codedMB: 0.43, bpp: 3.28 },
-  { id: "RG3", size: "1760×1760", format: "16-bit", codedMB: 0.89, bpp: 2.30 },
-  { id: "MG1", size: "3064×4774", format: "16-bit", codedMB: 12.86, bpp: 7.04 },
-  { id: "US1", size: "640×480 RGB", format: "8-bit", codedMB: 0.17, bpp: 1.45 },
-  { id: "4K", size: "3840×2160 RGB", format: "12-bit", codedMB: 20.00, bpp: 6.43 },
-  { id: "XA1 lossy", size: "1024×1024", format: "16-bit 9/7", codedMB: 0.03, bpp: 0.23 },
-  { id: "RG3 lossy", size: "1760×1760", format: "16-bit 9/7", codedMB: 0.04, bpp: 0.10 },
-  { id: "US1 lossy", size: "640×480 RGB", format: "8-bit 9/7", codedMB: 0.17, bpp: 1.50 },
-  { id: "4K lossy", size: "3840×2160 RGB", format: "12-bit 9/7", codedMB: 1.93, bpp: 0.62 },
-];
-
-const DEMO = "docs/htj2k";
-mkdirSync(`${DEMO}/samples`, { recursive: true });
-copyFileSync("build/dist/htj2k.wasm", `${DEMO}/htj2k.wasm`);
-copyFileSync("web/htj2k.mjs", `${DEMO}/htj2k.mjs`);
-copyFileSync("htj2k/NOTICE", `${DEMO}/NOTICE`);
-writeFileSync("docs/.nojekyll", "");
-
-const manifest = [];
-for (const s of SAMPLES) {
-  if (!existsSync(s.src)) {
-    console.warn(`skipping missing sample: ${s.src}`);
+// The samples are images of the benchmarks, so that the times can be compared. This tile and this ultrasound image are the nearest to the average of their sets.
+const FRAMES = ".tools/refs/openjphjs/test/fixtures/j2c", CORPUS = "build/jxl/corpus";
+const FILES = {
+  "htj2k/htj2k.wasm": "build/dist/htj2k.wasm",
+  "htj2k/htj2k.mjs": "web/htj2k.mjs",
+  "htj2k/NOTICE": "htj2k/NOTICE",
+  "htj2k/samples/CT1.j2c": `${FRAMES}/CT1.j2c`,
+  "htj2k/samples/RG3.j2c": `${FRAMES}/RG3.j2c`,
+  "htj2k/samples/RG3_lossy.j2c": "build/lossy/RG3_lossy.j2c",
+  "htj2k/samples/US1.j2c": `${FRAMES}/US1.j2c`,
+  "jxl/jxl.wasm": "build/dist/jxl.wasm",
+  "jxl/jxl.mjs": "web/jxl.mjs",
+  "jxl/NOTICE": "jxl/NOTICE",
+  "jxl/samples/tile.jxl": `${CORPUS}/tile-A600-00-prog.jxl`,
+  "jxl/samples/tissue.jxl": `${CORPUS}/area-444-prog.jxl`,
+  "jxl/samples/ultrasound.jxl": `${CORPUS}/us-2x1-prog.jxl`,
+};
+for (const [to, from] of Object.entries(FILES)) {
+  if (!existsSync(from)) {
+    console.warn(`docs/${to} stays as it is, because this is missing: ${from}`);
     continue;
   }
-  copyFileSync(s.src, `${DEMO}/samples/${s.file}`);
-  const bytes = readFileSync(`${DEMO}/samples/${s.file}`).length;
-  manifest.push({ id: s.id, file: `samples/${s.file}`, label: s.label, kind: s.kind, note: s.note, bytes });
+  mkdirSync(dirname(`docs/${to}`), { recursive: true });
+  copyFileSync(from, `docs/${to}`);
 }
-writeFileSync(`${DEMO}/samples/manifest.json`, JSON.stringify(manifest, null, 2) + "\n");
 
-const runs = JSON.parse(readFileSync("bench/results.json", "utf8"));
-const latest = runs.at(-1);
-writeFileSync(`${DEMO}/benchmarks.json`, JSON.stringify({ ...latest, frames: FRAMES_META }, null, 2) + "\n");
-
-// The landing page: the bar graphs between its two comments, and the text of every element with data-number.
-const { wasm } = latest, { modules, pictures } = JSON.parse(readFileSync("docs/jxl/benchmarks.json", "utf8"));
-// The decoders by the names of their builds in the benchmarks. Each graph takes the best build.
+const { wasm, native } = JSON.parse(readFileSync("bench/results.json", "utf8")).at(-1), { modules, pictures } = JSON.parse(readFileSync("bench/jxl/results.json", "utf8"));
+// The decoders by the names of their builds in the benchmarks. Each number is that of the best build.
 const HTJ2K = { "This decoder": ["blood"], j2k: ["j2k"], "nd-image-codecs": ["ndic"], OpenHTJ2K: ["openhtj2k"], OpenJPH: ["openjph", "openjph-own", "cornerstone"] };
 const JXL = { "This decoder": ["blood"], "Chrome's own": ["chrome"], libjxl: ["libjxl", "jsquash"], "jxl-rs": ["jxlrs"] };
-const tile = pictures.find((p) => p.title === "tissue tiles, 512 px").chrome, moduleOf = (who) => modules[who === "blood" ? "jxl" : who];
-const short = (v) => v.toFixed(v >= 10 ? 0 : v >= 1 ? 1 : 2);
+const tile = pictures.find((p) => p.title === "tissue tiles, 512 px"), moduleOf = (who) => modules[who === "blood" ? "jxl" : who];
+const short = (v) => v.toFixed(v >= 10 ? 0 : v >= 1 ? 1 : 2), best = (builds, value) => Math.min(...builds.map(value).filter((v) => v !== undefined));
 
-/** One bar for each decoder that `value` knows, the shortest first. The first of `names` is the decoder here. */
-function graph(title, unit, names, value) {
-  const rows = Object.entries(names).map(([name, builds]) => ({ name, value: Math.min(...builds.map(value).filter((v) => v !== undefined)) })).filter((r) => r.value < Infinity);
-  const [own] = rows, most = Math.max(...rows.map((r) => r.value));
-  const bars = rows.toSorted((a, b) => a.value - b.value).map((r) => {
-    const tip = `${r.name}: ${short(r.value)} ${unit}${r === own ? "" : `, ${short(r.value / own.value)} times this decoder`}`;
-    return `
-                <div class="bar-row${r === own ? " ours" : ""}" title="${tip}">
-                  <div class="bar-label">${r.name}</div>
+/** One bar for each of `rows`, the shortest first: { name, note, value, ours, tip }. */
+function bars(title, unit, rows) {
+  const most = Math.max(...rows.map((r) => r.value));
+  const bars = rows.toSorted((a, b) => a.value - b.value).map((r) => `
+                <div class="bar-row${r.ours ? " ours" : ""}" title="${r.name}: ${short(r.value)} ${unit}${r.tip}">
+                  <div class="bar-label">${r.name}${r.note ? `<span class="note">${r.note}</span>` : ""}</div>
                   <div class="bar-track"><div class="bar-fill" style="width:${((100 * r.value) / most).toFixed(1)}%"></div></div>
                   <div class="bar-val">${short(r.value)} ${unit}</div>
-                </div>`;
-  });
+                </div>`);
   return `
             <div>
               <h4>${title}</h4>
@@ -75,7 +52,41 @@ function graph(title, unit, names, value) {
               </div>
             </div>`;
 }
-const GRAPHS = `
+/** Every decoder that `value` knows. The first of `names` is the one here. */
+function graph(title, unit, names, value) {
+  const rows = Object.entries(names).map(([name, builds]) => ({ name, value: best(builds, value) })).filter((r) => r.value < Infinity);
+  const [own] = rows;
+  return bars(title, unit, rows.map((r) => ({ ...r, ours: r === own, tip: r === own ? "" : `, ${short(r.value / own.value)} times this decoder` })));
+}
+/** The two decoders here on the same tile, with how much of the file it takes. */
+function both(title, reduce) {
+  const time = (form) => tile.chrome[`blood ${form} ${reduce}`], jxl = time("steps");
+  return bars(title, "ms", Object.entries({ "JPEG XL": "steps", "HTJ2K, lossless": "lossless", "HTJ2K, lossy": "same" }).map(([name, form]) => (
+    { name, note: `${short((tile.bytes[form] * tile.needs[form][reduce]) / 1000)} KB`, value: time(form), ours: true, tip: form === "steps" ? "" : `, JPEG XL takes ${short(jxl / time(form))} times as long` })));
+}
+/** A column for each decoder, the one here first. `groups` are pairs of a title and its rows, `rows` pairs of a name and a value. */
+function table(names, groups) {
+  const cells = (tag, texts) => texts.map((text, i) => `<${tag}${i === 1 ? ' class="ours"' : ""}>${text}</${tag}>`).join("");
+  const row = ([name, value]) => `
+              <tr>${cells("td", [name, ...Object.values(names).map((builds) => best(builds, value)).map((v) => (v < Infinity ? short(v) : "–"))])}</tr>`;
+  return `
+        <div class="table-wrap">
+          <table class="data">${groups.map(([title, rows], i) => `
+            <tbody>
+              <tr>${i ? `<th colspan="${Object.keys(names).length + 1}">${title}</th>` : cells("th", [title, ...Object.keys(names)])}</tr>${rows.map(row).join("")}
+            </tbody>`).join("")}
+          </table>
+        </div>
+        `;
+}
+
+const IMAGES = { CT1: "CT, 512 × 512", XA1: "Angiogram, 1024 × 1024", RG3: "X-ray, 1760 × 1760", MG1: "Mammogram, 3064 × 4774", US1: "Ultrasound in color, 640 × 480", "4K": "Color with 12 bits, 3840 × 2160" };
+const ids = Object.keys(wasm.blood.ms), timed = (some) => some.map((id) => [IMAGES[id.split(" ")[0]], (who) => wasm[who].ms[id]]);
+const lossless = ids.filter((id) => id in IMAGES), lossy = ids.filter((id) => id.endsWith("lossy"));
+const SETS = { "slide tiles, 240 and 256 px": "Slide tile, 240 or 256 pixels each way", "tissue tiles, 512 px": "Tissue tile, 512 × 512", "ultrasound, 320 x 240": "Ultrasound, 320 × 240", "ultrasound, 640 x 480": "Ultrasound, 640 × 480", "tissue, 2268 x 1512": "Tissue, 2268 × 1512" };
+
+const PARTS = {
+  graphs: `
           <div>
             <h3>HTJ2K decoder</h3>${[
     graph("Time to decode a lossless CT image, 512 × 512", "ms", HTJ2K, (who) => wasm[who].ms.CT1),
@@ -85,27 +96,51 @@ const GRAPHS = `
           </div>
           <div>
             <h3>JPEG XL decoder</h3>${[
-    graph("Time to decode a tissue tile, 512 × 512", "ms", JXL, (who) => tile[`${who} steps 0`]),
+    graph("Time to decode a tissue tile, 512 × 512", "ms", JXL, (who) => tile.chrome[`${who} steps 0`]),
     graph("Download, with brotli", "KB", JXL, (who) => moduleOf(who) && moduleOf(who).brotli / 1000),
     graph("Memory for the same tile", "MB", JXL, (who) => moduleOf(who) && moduleOf(who).memory / 1048576),
   ].join("")}
           </div>
-          `;
-
-const lossy = Object.keys(wasm.blood.ms).filter((id) => id.endsWith("lossy"));
-const mean = (who) => Math.exp(lossy.reduce((sum, id) => sum + Math.log(wasm[who].ms[id] / wasm.blood.ms[id]), 0) / lossy.length);
-const saving = pictures.map(({ bytes }) => 100 * (1 - bytes.steps / bytes.jpeg)), slower = pictures.map(({ chrome }) => chrome["blood steps 0"] / chrome["chrome jpeg 0"]);
-const NUMBERS = {
-  "openhtj2k-lossy": `${mean("openhtj2k").toFixed(1)} times`,
-  "jpeg-saving": `${Math.min(...saving).toFixed(0)} to ${Math.max(...saving).toFixed(0)}%`,
-  "jpeg-slower": `${Math.min(...slower).toFixed(1)} to ${Math.max(...slower).toFixed(1)} times`,
+          <h3>Both decoders on the same tissue tiles</h3>${both("Time to decode at full resolution, 512 × 512", 0)}${both("Time to decode a subresolution, 128 × 128", 2)}
+          `,
+  "htj2k-table": table(HTJ2K, [
+    ["Lossless images, ms", timed(lossless)],
+    ["Lossy images, ms", timed(lossy)],
+    ["Subresolution 1:4, ms", timed(["RG3 /4", "MG1 /4"])],
+    ["Decoder", [["Download with brotli, KB", (who) => wasm[who].size.brotli / 1000], ["Memory for the mammogram, MB", (who) => wasm[who].used.MG1 / 1048576]]],
+  ]),
+  "jxl-table": table({ ...JXL, "JPEG file in Chrome": ["jpeg"] }, [
+    ["Images, ms", pictures.map(({ title, chrome }) => [SETS[title], (who) => (who === "jpeg" ? chrome["chrome jpeg 0"] : chrome[`${who} steps 0`])])],
+    ["Decoder", [["Download with brotli, KB", (who) => moduleOf(who) && moduleOf(who).brotli / 1000], ["Memory for a tissue tile, MB", (who) => moduleOf(who) && moduleOf(who).memory / 1048576]]],
+  ]),
 };
-const page = readFileSync("docs/index.html", "utf8")
-  .replace(/(<!-- graphs[^>]*-->)[^]*(<!-- end of graphs -->)/, (_, before, after) => before + GRAPHS + after)
-  .replace(/(<\w+ data-number="([\w-]+)">)[^<]*/g, (_, tag, name) => {
-    if (!(name in NUMBERS)) throw new Error(`docs/index.html asks for a number that nobody works out: ${name}`);
-    return tag + NUMBERS[name];
-  });
-writeFileSync("docs/index.html", page);
 
-console.log(`docs/ ready: ${manifest.length} samples, wasm=${readFileSync(`${DEMO}/htj2k.wasm`).length} B`, NUMBERS);
+const range = (values, digits) => `${Math.min(...values).toFixed(digits)} to ${Math.max(...values).toFixed(digits)}`;
+const mean = (found, who, some) => Math.exp(some.reduce((sum, id) => sum + Math.log(found[who].ms[id] / found.blood.ms[id]), 0) / some.length);
+const lead = (sizes) => pictures.flatMap(({ chrome }) => sizes.map((r) => chrome[`blood steps ${r}`] / chrome[`blood lossless ${r}`]));
+const NUMBERS = {
+  "htj2k-download": `${short(wasm.blood.size.brotli / 1000)} KB`,
+  "openhtj2k-lossy": `${mean(wasm, "openhtj2k", lossy).toFixed(1)} times`,
+  "j2k-native": `${mean(native, "j2k", lossless).toFixed(1)} times`,
+  "openhtj2k-native": `${mean(native, "openhtj2k", lossy).toFixed(1)} times`,
+  "jxl-download": `${short(modules.jxl.brotli / 1000)} KB`,
+  "jxl-native": `${range(pictures.flatMap((p) => ["libjxl", "jxlrs"].map((who) => p.native[`${who} steps 0`] / p.native["blood steps 0"])), 1)} times`,
+  "steps-cost": `${range(pictures.map(({ bytes }) => 100 * (bytes.steps / bytes.plain - 1)), 0)}%`,
+  "jpeg-saving": `${range(pictures.map(({ bytes }) => 100 * (1 - bytes.steps / bytes.jpeg)), 0)}%`,
+  "jpeg-growth": `${range(pictures.map(({ bytes }) => bytes.lossless / bytes.jpeg), 0)} times`,
+  "jpeg-slower": `${range(pictures.map(({ chrome }) => chrome["blood steps 0"] / chrome["chrome jpeg 0"]), 1)} times`,
+  "tile-jpeg": `${short(tile.bytes.jpeg / 1000)} KB`,
+  "htj2k-lead": `${range(lead([0]), 1)} times`,
+  "htj2k-lead-small": `${range(lead([1, 2, 3]), 0)} times`,
+};
+
+for (const page of ["docs/index.html", "docs/htj2k/index.html", "docs/jxl/index.html"]) {
+  const known = (all, name) => {
+    if (!(name in all)) throw new Error(`${page} asks for something that nobody works out: ${name}`);
+    return all[name];
+  };
+  writeFileSync(page, readFileSync(page, "utf8")
+    .replace(/(<!-- begin ([\w-]+) -->)[^]*?(<!-- end \2 -->)/g, (_, before, name, after) => before + known(PARTS, name) + after)
+    .replace(/(<\w+ data-number="([\w-]+)">)[^<]*/g, (_, tag, name) => tag + known(NUMBERS, name)));
+}
+console.log("docs/ is up to date", NUMBERS);

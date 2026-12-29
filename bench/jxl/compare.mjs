@@ -1,5 +1,5 @@
 // This repo's JPEG XL decoder against libjxl, jxl-rs, jxl-oxide, its HTJ2K decoder, OpenJPH and libjpeg-turbo, on the same pictures.
-//   node bench/jxl/compare.mjs            measures everything in about five minutes and writes jxl/BENCHMARKS.md, and docs/jxl/benchmarks.json for the page there
+//   node bench/jxl/compare.mjs            measures everything in about five minutes and writes jxl/BENCHMARKS.md, and bench/jxl/results.json for the pages in docs/
 //   node bench/jxl/compare.mjs PART...    measures only some of it again: native, wasm, chrome, safari, modules
 //   node bench/jxl/compare.mjs table      writes the files again from what is there
 // Needs what jxl/README.md says about running it, and a quiet machine.
@@ -86,7 +86,7 @@ const OTHERS = { webp: "WebP, lossless", jpeg2000: "JPEG 2000, lossless", png: "
 function grid(results) {
   const ways = results[0].times, find = (r, w) => r.times.find((t) => t.who === w.who && t.form === w.form && t.reduce === w.reduce)?.ms, order = Object.keys(TITLES);
   const table = (first, keep, name) => [head([first, ...results.map((r) => r.title)]), ...ways.filter(keep).sort((a, b) => order.indexOf(a.form) - order.indexOf(b.form)).map((w) => row([...name(w), ...results.map((r) => ms(find(r, w)))]))].join("\n");
-  return `${table("full size, ms", (w) => !w.reduce, (w) => [`${TITLES[w.form]}: ${NAMES[w.who]}`])}\n\n${table("smaller sizes, ms", (w) => w.reduce, (w) => [`1:${1 << w.reduce}, ${TITLES[w.form]}: ${NAMES[w.who]}`])}`;
+  return `${table("full size, ms", (w) => !w.reduce, (w) => [`${TITLES[w.form]}: ${NAMES[w.who]}`])}\n\n${table("subresolutions, ms", (w) => w.reduce, (w) => [`1:${1 << w.reduce}, ${TITLES[w.form]}: ${NAMES[w.who]}`])}`;
 }
 
 async function write(wanted) {
@@ -147,7 +147,7 @@ ${grid(safari)}
 
 ## Native
 
-libjxl \`191cf7e1\`, jxl-rs 0.8.0, jxl-oxide 0.12.6, OpenJPH 0.33.0 and libjpeg-turbo 3.2.1, compiled for this machine. libjxl has no smaller sizes: the time at 1:8 is that of
+libjxl \`191cf7e1\`, jxl-rs 0.8.0, jxl-oxide 0.12.6, OpenJPH 0.33.0 and libjpeg-turbo 3.2.1, compiled for this machine. libjxl has no subresolutions: the time at 1:8 is that of
 its first preview, at full size. libjpeg-turbo has them, but needs the whole file for each.
 
 ${grid(native)}
@@ -166,10 +166,10 @@ Downloads include the JavaScript that belongs to the module.
   const short = (v) => +v.toPrecision(3), times = (part, i) => Object.fromEntries(all[part].found[i].times.map((t) => [`${t.who} ${t.form} ${t.reduce}`, short(t.ms)]));
   const pictures = sets.map(({ title, names, others }, i) => ({
     title, bytes: Object.fromEntries([...Object.keys(TITLES).map((form) => [form, size(names, form)]), ...Object.entries(others)].map(([form, n]) => [form, Math.round(n / names.length)])),
-    needs: Object.fromEntries(["steps", "plain", "same"].map((form) => [form, SIZES.map((r) => short(needed(names, form, r) / size(names, form)))])), chrome: times("chrome", i), native: times("native", i),
+    needs: Object.fromEntries(["steps", "plain", "same", "lossless"].map((form) => [form, SIZES.map((r) => short(needed(names, form, r) / size(names, form)))])), chrome: times("chrome", i), native: times("native", i),
   }));
-  writeFileSync("docs/jxl/benchmarks.json", `${JSON.stringify({ date: all.chrome.date, pictures, modules: Object.fromEntries(modules.map((m) => [m.who, { brotli: m.brotli, memory: m.small.touched }])) }, null, 1)}\n`);
-  console.log("jxl/BENCHMARKS.md and docs/jxl/benchmarks.json are written");
+  writeFileSync("bench/jxl/results.json", `${JSON.stringify({ date: all.chrome.date, pictures, modules: Object.fromEntries(modules.map((m) => [m.who, { brotli: m.brotli, memory: m.small.touched }])) }, null, 1)}\n`);
+  console.log("jxl/BENCHMARKS.md and bench/jxl/results.json are written");
 }
 
 const [, , first, ...rest] = process.argv;

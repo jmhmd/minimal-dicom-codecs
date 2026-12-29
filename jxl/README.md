@@ -12,7 +12,7 @@ Commands and paths such as `scripts/` and `bench/` start from the root of the re
 ## Results
 
 One tissue tile of 512 x 512 on an Apple M2, one thread, in milliseconds, in WebAssembly but for the last column. [BENCHMARKS.md](BENCHMARKS.md) has more
-pictures, Chrome, Safari's engine, sizes and memory, and [a page](https://jmhmd.github.io/minimal-dicom-codecs/jxl/) from `docs/jxl/` sums it up. No phone and no other
+pictures, Chrome, Safari's engine, sizes and memory, and [the page](https://jmhmd.github.io/minimal-dicom-codecs/jxl/) from `docs/jxl/` has a demo. No phone and no other
 processor was measured.
 
 | | full size | 1:2 | 1:4 | 1:8 | full size, native |
@@ -25,6 +25,7 @@ processor was measured.
 | JPEG XL, plain, libjxl | 4.0 | – | – | – | 3.2 |
 | HTJ2K of the same size, this repo's | 1.5 | 0.50 | 0.13 | 0.04 | 1.2 |
 | HTJ2K of the same size, OpenJPH | 4.1 | 1.3 | 0.35 | 0.11 | 3.1 |
+| HTJ2K without loss, this repo's | 1.1 | 0.30 | 0.09 | 0.03 | 0.92 |
 | JPEG, libjpeg-turbo | – | – | – | – | 0.96 |
 
 *With steps* means coded with `--progressive_ac`, so that 1:2 and 1:4 need only a part of the file. libjxl has no subresolutions for these files.
@@ -36,8 +37,8 @@ processor was measured.
 - **Against jxl-rs**, on which the decoders of [Chrome](https://developer.chrome.com/blog/jpeg-xl-in-chrome) and
   [Firefox](https://groups.google.com/a/mozilla.org/g/dev-platform/c/3YMV4MS34KA) are built, on one thread: 2.4 to 2.9 times as fast in WebAssembly and 2.2 to
   2.6 times natively. jxl-oxide takes at least 5 times as long as this decoder, and jSquash's libjxl, which has no SIMD, 10 to 19 times.
-- **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.2 to 2.5 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.1
-  to 1.4 times as fast, but it seems to use several threads there.
+- **Against Chrome's own JPEG XL decoder**, behind `createImageBitmap`: 1.3 to 2.6 times as fast for pictures of up to 640 x 480. At 2268 x 1512 Chrome's is 1.1
+  to 1.3 times as fast, but it seems to use several threads there.
 - **Against this repo's HTJ2K decoder, with files of the same size:** at full size plain files take 1.0 to 1.2 times as long, and those with steps 1.2 to 1.5
   times. OpenJPH takes 2 to 3 times as long for these HTJ2K files as this decoder for JPEG XL.
 - **The same at 1:2, 1:4 and 1:8:** files with steps take 2 to 10 times as long as HTJ2K, plain ones up to 13 times. HTJ2K stores the lowest resolution and what each

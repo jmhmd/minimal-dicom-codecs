@@ -23,7 +23,7 @@ const decoders = {
 };
 const ways = [];
 for (const form of ["steps", "plain", "gradient"]) for (const who of ["blood", "libjxl", ...(form === "steps" ? ["jxlrs", "oxide", "jsquash"] : []), "chrome"]) ways.push({ who, form, reduce: 0 });
-for (const form of ["steps", "same"]) for (const reduce of SIZES.slice(1)) ways.push({ who: "blood", form, reduce });
+for (const form of ["steps", "same", "lossless"]) for (const reduce of SIZES.slice(1)) ways.push({ who: "blood", form, reduce });
 for (const form of ["same", "lossless"]) ways.push({ who: "blood", form, reduce: 0 }, { who: "openjph", form, reduce: 0 });
 ways.push({ who: "chrome", form: "jpeg", reduce: 0 });
 for (const { title, names } of JSON.parse(new TextDecoder().decode(await get("/jxl/htj2k/sets.json")))) {

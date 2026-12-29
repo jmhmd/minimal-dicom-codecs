@@ -4,139 +4,161 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JPEG XL decoder · minimal-dicom-codecs</title>
-  <meta name="description" content="A small, fast WebAssembly decoder for JPEG files packed as JPEG XL: speed, memory and size next to libjxl, jxl-rs, HTJ2K and others.">
+  <meta name="description" content="A small WebAssembly decoder for JPEG files packed as JPEG XL: demo, benchmarks, what it reads and how to use it.">
   <link rel="stylesheet" href="../style.css">
-  <style>
-    .lead { margin: 0 0 12px; max-width: 760px; color: var(--ink-2); }
-    .data th { white-space: normal; vertical-align: bottom; }
-    .data th span { display: block; font-weight: 400; }
-    .features .no { color: var(--ink-3); }
-    @media (max-width: 600px) {
-      .data th, .data td { padding: 7px 5px; }
-      .data td:first-child { white-space: normal; }
-      pre { white-space: pre-wrap; }
-    }
-  </style>
 </head>
 <body>
   <header class="site-head">
     <div class="wrap head-row">
-      <div>
-        <h1><a href="../">minimal-dicom-codecs</a>JPEG XL decoder</h1>
-        <p class="tagline">
-          For JPEG files that were packed as JPEG XL without loss. Written in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>:
-          WebAssembly SIMD, one thread, no imports, no unsafe code. An experiment to see how fast this can get.
-        </p>
-      </div>
-      <nav class="nav" aria-label="Sections">
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="#parts">Subresolutions</a>
-        <a href="#trade-offs">Trade-offs</a>
+      <a class="site-name" href="../">minimal-dicom-codecs</a>
+      <nav class="nav" aria-label="Pages">
+        <a href="../">Overview</a>
         <a href="../htj2k/">HTJ2K decoder</a>
-        <a href="https://github.com/jmhmd/minimal-dicom-codecs/tree/main/jxl" target="_blank" rel="noopener">GitHub</a>
+        <a href="./" aria-current="page">JPEG XL decoder</a>
+        <a href="https://github.com/jmhmd/minimal-dicom-codecs" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <section id="benchmarks" class="section">
+    <section>
       <div class="wrap">
-        <div class="section-head">
+        <h1>JPEG XL decoder</h1>
+        <p>
+          Decodes JPEG files packed as JPEG XL without loss, used here for most pathology slides and some ultrasound. Written in
+          <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood</a>, it runs in WebAssembly on one thread and is a download of
+          <span data-number="jxl-download">31 KB</span>.
+        </p>
+      </div>
+    </section>
+
+    <section id="demo">
+      <div class="wrap">
+        <h2>Demo</h2>
+        <div class="samples">
+          <button type="button" data-file="samples/tile.jxl">Tissue tile</button>
+          <button type="button" data-file="samples/tissue.jxl">Tissue, large</button>
+          <button type="button" data-file="samples/ultrasound.jxl">Ultrasound</button>
+          <button type="button" id="open">Open a file</button>
+          <input id="file" type="file" hidden>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+        <div class="viewer">
+          <canvas id="image"></canvas>
           <div>
-            <h2 id="headline">Benchmarks</h2>
-            <p class="muted">One tissue tile of 512 × 512, average of 12, on an Apple M2. Lower is better.</p>
+            <div id="sizes" class="sizes"></div>
+            <button type="button" id="load">Show it loading at 1 Mbit/s</button>
+            <p class="small">
+              Each resolution is decoded from only the part of the file shown by its bar. The times are for this device and, as in the benchmarks, for one of many decodes in a row.
+              The first image on this page took <span id="first">…</span>: a single decode takes longer, above all before the browser has optimized the code.
+            </p>
+            <p class="small">You can also open or drop a file of your own: JPEG XL made from a JPEG file, or DICOM with that inside. It stays in the browser.</p>
           </div>
         </div>
+      </div>
+    </section>
 
-        <div class="two-charts">
-          <div><h3>Time to decode in Chrome, ms</h3><div data-chart="time"></div></div>
-          <div><h3>File size, KB</h3><div data-chart="size"></div></div>
-          <div><h3>Memory in use, MB</h3><div data-chart="memory"></div></div>
-          <div><h3>Download of the decoder, KB with brotli</h3><div data-chart="download"></div></div>
+    <section id="benchmarks">
+      <div class="wrap">
+        <h2>Benchmarks</h2>
+        <!-- scripts/build-demo.mjs writes the table and the text of everything with data-number, from the benchmarks. -->
+        <!-- begin jxl-table -->
+        <div class="table-wrap">
+          <table class="data">
+            <tbody>
+              <tr><th>Images, ms</th><th class="ours">This decoder</th><th>Chrome's own</th><th>libjxl</th><th>jxl-rs</th><th>JPEG file in Chrome</th></tr>
+              <tr><td>Slide tile, 240 or 256 pixels each way</td><td class="ours">0.34</td><td>0.77</td><td>0.82</td><td>0.87</td><td>0.28</td></tr>
+              <tr><td>Tissue tile, 512 × 512</td><td class="ours">1.9</td><td>2.7</td><td>4.4</td><td>5.0</td><td>1.4</td></tr>
+              <tr><td>Ultrasound, 320 × 240</td><td class="ours">0.32</td><td>0.82</td><td>0.83</td><td>0.87</td><td>0.23</td></tr>
+              <tr><td>Ultrasound, 640 × 480</td><td class="ours">1.6</td><td>2.1</td><td>4.2</td><td>4.2</td><td>1.2</td></tr>
+              <tr><td>Tissue, 2268 × 1512</td><td class="ours">23</td><td>20</td><td>59</td><td>66</td><td>17</td></tr>
+            </tbody>
+            <tbody>
+              <tr><th colspan="6">Decoder</th></tr>
+              <tr><td>Download with brotli, KB</td><td class="ours">31</td><td>–</td><td>241</td><td>358</td><td>–</td></tr>
+              <tr><td>Memory for a tissue tile, MB</td><td class="ours">1.4</td><td>–</td><td>3.9</td><td>4.1</td><td>–</td></tr>
+            </tbody>
+          </table>
         </div>
-
-        <h3>Time for other pictures and formats, ms in Chrome</h3>
-        <div class="table-wrap" data-table="times"></div>
-
-        <p class="footnote">
-          The JPEG XL files are progressive, see below. All decoders except Chrome's own run in WebAssembly on one thread, and gave the same pictures within 1 of 255. Chrome's own
-          seems to use several threads for large pictures. Cornerstone and jSquash publish libjxl as npm packages, jSquash without SIMD. jxl-rs and jxl-oxide were compiled from
-          source, because their packages only return PNG files. jxl-oxide spends about 15 ms on every picture before it starts. HTJ2K of equal size has lost some quality.
-          <span id="native"></span> No phone was measured. All numbers:
+        <!-- end jxl-table -->
+        <p class="small">
+          Lower is better. Averages of up to 30 images, measured in Chrome on an Apple M2, in WebAssembly on one thread. Only the decoders that come with Chrome seem to use several threads for
+          large images. The last column is the time that Chrome needs for the original JPEG file. For libjxl each row shows the best of two builds. All decoders gave the same pixels within 1.
+        </p>
+        <p class="small">
+          As native code, jxl-rs and libjxl take <span data-number="jxl-native">2.3 to 2.7 times</span> as long as this decoder. More decoders and numbers are in
           <a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/jxl/BENCHMARKS.md" target="_blank" rel="noopener">BENCHMARKS.md</a>.
         </p>
       </div>
     </section>
 
-    <section id="parts" class="section border-top">
-      <div class="wrap">
-        <h2>Subresolutions from the beginning of a file</h2>
-        <p class="lead">
-          As with HTJ2K, a viewer can load the first bytes and show the image at a lower resolution, with exactly the pixels that the whole file would give. JPEG XL files have to be
-          progressive for this, made with <code>--progressive_ac</code>. <span id="cost"></span>
-        </p>
-        <div class="table-wrap" data-table="parts"></div>
-        <p class="footnote">
-          The same tiles of 512 × 512. Plain files of up to 256 × 256 pixels need all their bytes even for an eighth. libjxl has no subresolutions for these files.
-        </p>
+    <section id="formats">
+      <div class="wrap two">
+        <div>
+          <h2>What it reads</h2>
+          <ul>
+            <li>What <code>cjxl --lossless_jpeg=1</code> makes from JPEG files, gray or color, with up to 44.7 megapixels.</li>
+            <li>Color at half the width, half the height or both (4:2:2, 4:4:0, 4:2:0).</li>
+            <li>
+              Subresolutions from the first part of a file, if it was made with <code>--progressive_ac</code>, as by <code>ingest()</code>. This makes files
+              <span data-number="steps-cost">1 to 7%</span> larger. libjxl has no subresolutions for these files.
+            </li>
+          </ul>
+        </div>
+        <div>
+          <h2>What it does not read</h2>
+          <ul>
+            <li>JPEG XL files made from pixels, lossless or lossy, and so nothing with more than 8 bits, transparency or animation.</li>
+            <li>A few rare kinds of JPEG files, such as those whose two color channels differ in size.</li>
+            <li>Rotation and color profiles are up to the app. The decoder only reports the rotation.</li>
+          </ul>
+        </div>
       </div>
     </section>
 
-    <section id="trade-offs" class="section border-top">
-      <div class="wrap notes-layout">
+    <section id="design">
+      <div class="wrap two">
         <div>
-          <h2>Trade-offs</h2>
-          <p>It is small and fast because it leaves things out. A file that it does not support gives the error <code>unsupported</code>, so an app can hand it to libjxl.</p>
-          <div class="table-wrap">
-            <table class="data features">
-              <thead><tr><th></th><th>This decoder</th><th>libjxl</th></tr></thead>
-              <tbody>
-                <tr><td>JPEG files packed without loss</td><td>yes</td><td>yes</td></tr>
-                <tr><td>Half, quarter and eighth size from part of a file</td><td>yes</td><td class="no">no</td></tr>
-                <tr><td>Files made from pixels, lossless or lossy</td><td class="no">no</td><td>yes</td></tr>
-                <tr><td>More than 8 bits, HDR, transparency, animation</td><td class="no">no</td><td>yes</td></tr>
-                <tr><td>Full-size preview while a file loads</td><td class="no">no</td><td>yes</td></tr>
-                <tr><td>Loading in steps, with nothing loaded twice</td><td>yes, decodes again</td><td>yes</td></tr>
-                <tr><td>Rotation and colour profile</td><td class="no">up to the app</td><td>yes</td></tr>
-                <tr><td>Pack files, or give the JPEG back</td><td class="no">no</td><td>yes</td></tr>
-                <tr><td>Several threads</td><td class="no">no</td><td>yes</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="notes-side">
-          <h3>Which format for what</h3>
-          <ul class="plain-list">
-            <li><strong>JPEG XL</strong> for images that arrive as JPEG, such as ultrasound and most pathology slides. <span id="saving"></span></li>
-            <li><strong><a href="../htj2k/">HTJ2K</a></strong> for everything else: images without loss, or with more than 8 bits. <span id="smaller"></span></li>
-            <li><a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/FORMATS.md" target="_blank" rel="noopener">What each DICOM image format can be converted to</a>, and what has to stay as it is.</li>
+          <h2>How it works</h2>
+          <ul>
+            <li><strong>Little memory:</strong> it goes through the image in rows of blocks, so what has to stay grows with the width only. The file and the finished image are in WebAssembly memory as well.</li>
+            <li><strong>Side by side:</strong> it reads up to four streams in turns, so that one fills the waiting time of the others.</li>
+            <li><strong>Few branches:</strong> a table gives each coefficient already multiplied and with its place in the block, so the processor rarely has to guess what comes next.</li>
+            <li><strong>Small numbers:</strong> the inverse transform calculates with 16 bits, and color with little detail takes a shorter way through it.</li>
           </ul>
+        </div>
+        <div>
+          <h2>Usage</h2>
+          <pre><code>// cjxl --lossless_jpeg=1 --progressive_ac in.jpg out.jxl
 
-          <h3>Use</h3>
-          <pre><code>cjxl --lossless_jpeg=1 --progressive_ac in.jpg out.jxl</code></pre>
-          <pre><code>import { createDecoder } from "./jxl.mjs";
+import { createDecoder } from "./jxl.mjs";
+const decoder = await createDecoder(fetch("jxl.wasm"));
 
-const dec = await createDecoder(fetch("jxl.wasm"));
+// The whole image
+const { width, height, pixels } = decoder.decode(bytes);
 
-// How many bytes 1:1, 1:2, 1:4 and 1:8 need
-const needed = dec.breakpoints(firstBytes);
-
-// 1:4, from the first needed[2] bytes
-const { width, height, pixels } =
-  dec.decode(bytes, { reduce: 2 });</code></pre>
+// 1:4, from the first part of the file
+const needed = decoder.breakpoints(firstBytes)[2];
+decoder.decode(bytes.subarray(0, needed), { reduce: 2 });</code></pre>
+          <p class="small"><a href="https://github.com/jmhmd/minimal-dicom-codecs/blob/main/jxl/README.md#using-it" target="_blank" rel="noopener">The whole interface</a>, also for native code.</p>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <div class="wrap footer-row">
-      <span><a href="https://github.com/jmhmd/minimal-dicom-codecs" target="_blank" rel="noopener">github.com/jmhmd/minimal-dicom-codecs</a></span>
-      <span class="muted" id="measured"></span>
+    <div class="wrap">
+      Some tables derive from libjxl (<a href="NOTICE">NOTICE</a>). Sample images: tissue cropped and compressed from
+      <a href="https://doi.org/10.5281/zenodo.8225131" target="_blank" rel="noopener">slides of rhabdomyosarcoma</a> by D. Clunie and others in the NCI Imaging Data Commons
+      (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>), ultrasound from DICOM WG-04, through openjphjs (MIT).
     </div>
   </footer>
 
-  <script type="module" src="page.js"></script>
+  <script type="module">
+    import { createDecoder } from "./jxl.mjs";
+    import { demo } from "../demo.js";
+
+    demo(createDecoder(fetch("jxl.wasm")));
+  </script>
 </body>
 </html>

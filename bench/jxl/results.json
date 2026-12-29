@@ -1,5 +1,5 @@
 {
- "date": "2026-12-28 05:08",
+ "date": "2026-12-29 14:48",
  "pictures": [
   {
    "title": "slide tiles, 240 and 256 px",
@@ -32,32 +32,41 @@
      0.751,
      0.405,
      0.196
+    ],
+    "lossless": [
+     1,
+     0.363,
+     0.119,
+     0.0396
     ]
    },
    "chrome": {
     "blood steps 0": 0.344,
-    "libjxl steps 0": 0.819,
+    "libjxl steps 0": 0.823,
     "jxlrs steps 0": 0.869,
     "oxide steps 0": 17.5,
-    "jsquash steps 0": 4.27,
-    "chrome steps 0": 0.769,
+    "jsquash steps 0": 4.26,
+    "chrome steps 0": 0.773,
     "blood plain 0": 0.287,
-    "libjxl plain 0": 0.696,
-    "chrome plain 0": 0.623,
+    "libjxl plain 0": 0.704,
+    "chrome plain 0": 0.658,
     "blood gradient 0": 0.317,
-    "libjxl gradient 0": 0.781,
-    "chrome gradient 0": 0.696,
+    "libjxl gradient 0": 0.785,
+    "chrome gradient 0": 0.712,
     "blood steps 1": 0.258,
-    "blood steps 2": 0.185,
+    "blood steps 2": 0.183,
     "blood steps 3": 0.0647,
     "blood same 1": 0.113,
-    "blood same 2": 0.044,
-    "blood same 3": 0.0175,
+    "blood same 2": 0.0436,
+    "blood same 3": 0.0177,
+    "blood lossless 1": 0.0946,
+    "blood lossless 2": 0.0327,
+    "blood lossless 3": 0.0135,
     "blood same 0": 0.25,
     "openjph same 0": 0.731,
-    "blood lossless 0": 0.319,
+    "blood lossless 0": 0.317,
     "openjph lossless 0": 1.02,
-    "chrome jpeg 0": 0.275
+    "chrome jpeg 0": 0.283
    },
    "native": {
     "blood steps 0": 0.264,
@@ -131,32 +140,41 @@
      0.775,
      0.35,
      0.118
+    ],
+    "lossless": [
+     1,
+     0.328,
+     0.0947,
+     0.0251
     ]
    },
    "chrome": {
     "blood steps 0": 1.86,
     "libjxl steps 0": 4.39,
-    "jxlrs steps 0": 4.99,
+    "jxlrs steps 0": 5,
     "oxide steps 0": 26,
-    "jsquash steps 0": 19.2,
-    "chrome steps 0": 2.68,
+    "jsquash steps 0": 19.3,
+    "chrome steps 0": 2.72,
     "blood plain 0": 1.52,
     "libjxl plain 0": 3.97,
-    "chrome plain 0": 2.31,
-    "blood gradient 0": 1.74,
-    "libjxl gradient 0": 4.13,
-    "chrome gradient 0": 2.38,
-    "blood steps 1": 1.4,
+    "chrome plain 0": 2.34,
+    "blood gradient 0": 1.73,
+    "libjxl gradient 0": 4.15,
+    "chrome gradient 0": 2.41,
+    "blood steps 1": 1.41,
     "blood steps 2": 0.833,
     "blood steps 3": 0.265,
     "blood same 1": 0.508,
     "blood same 2": 0.13,
-    "blood same 3": 0.0417,
+    "blood same 3": 0.0413,
+    "blood lossless 1": 0.297,
+    "blood lossless 2": 0.09,
+    "blood lossless 3": 0.0321,
     "blood same 0": 1.5,
     "openjph same 0": 4.02,
     "blood lossless 0": 1.12,
     "openjph lossless 0": 4.49,
-    "chrome jpeg 0": 1.36
+    "chrome jpeg 0": 1.38
    },
    "native": {
     "blood steps 0": 1.5,
@@ -230,32 +248,41 @@
      0.627,
      0.36,
      0.205
+    ],
+    "lossless": [
+     1,
+     0.367,
+     0.138,
+     0.057
     ]
    },
    "chrome": {
-    "blood steps 0": 0.322,
-    "libjxl steps 0": 0.827,
-    "jxlrs steps 0": 0.87,
-    "oxide steps 0": 18,
+    "blood steps 0": 0.323,
+    "libjxl steps 0": 0.83,
+    "jxlrs steps 0": 0.873,
+    "oxide steps 0": 18.1,
     "jsquash steps 0": 5.2,
-    "chrome steps 0": 0.783,
-    "blood plain 0": 0.255,
-    "libjxl plain 0": 0.707,
-    "chrome plain 0": 0.64,
+    "chrome steps 0": 0.823,
+    "blood plain 0": 0.257,
+    "libjxl plain 0": 0.703,
+    "chrome plain 0": 0.657,
     "blood gradient 0": 0.302,
-    "libjxl gradient 0": 0.8,
-    "chrome gradient 0": 0.73,
+    "libjxl gradient 0": 0.797,
+    "chrome gradient 0": 0.743,
     "blood steps 1": 0.205,
     "blood steps 2": 0.138,
-    "blood steps 3": 0.0467,
-    "blood same 1": 0.09,
+    "blood steps 3": 0.0471,
+    "blood same 1": 0.0892,
     "blood same 2": 0.0333,
-    "blood same 3": 0.0153,
+    "blood same 3": 0.0152,
+    "blood lossless 1": 0.0867,
+    "blood lossless 2": 0.0318,
+    "blood lossless 3": 0.0145,
     "blood same 0": 0.248,
     "openjph same 0": 0.79,
     "blood lossless 0": 0.27,
     "openjph lossless 0": 1.1,
-    "chrome jpeg 0": 0.222
+    "chrome jpeg 0": 0.23
    },
    "native": {
     "blood steps 0": 0.237,
@@ -329,32 +356,41 @@
      0.57,
      0.241,
      0.0957
+    ],
+    "lossless": [
+     1,
+     0.335,
+     0.106,
+     0.034
     ]
    },
    "chrome": {
     "blood steps 0": 1.57,
-    "libjxl steps 0": 4.17,
+    "libjxl steps 0": 4.2,
     "jxlrs steps 0": 4.2,
-    "oxide steps 0": 26.3,
+    "oxide steps 0": 26.4,
     "jsquash steps 0": 21.5,
-    "chrome steps 0": 2.05,
+    "chrome steps 0": 2.1,
     "blood plain 0": 1.34,
     "libjxl plain 0": 3.77,
-    "chrome plain 0": 1.77,
+    "chrome plain 0": 1.8,
     "blood gradient 0": 1.43,
     "libjxl gradient 0": 3.9,
-    "chrome gradient 0": 1.78,
-    "blood steps 1": 0.858,
+    "chrome gradient 0": 1.82,
+    "blood steps 1": 0.85,
     "blood steps 2": 0.533,
     "blood steps 3": 0.217,
     "blood same 1": 0.35,
     "blood same 2": 0.102,
-    "blood same 3": 0.0355,
+    "blood same 3": 0.0358,
+    "blood lossless 1": 0.248,
+    "blood lossless 2": 0.0775,
+    "blood lossless 3": 0.0287,
     "blood same 0": 1.13,
     "openjph same 0": 3.77,
     "blood lossless 0": 0.833,
     "openjph lossless 0": 3.63,
-    "chrome jpeg 0": 1.13
+    "chrome jpeg 0": 1.19
    },
    "native": {
     "blood steps 0": 1.22,
@@ -428,32 +464,41 @@
      0.783,
      0.356,
      0.12
+    ],
+    "lossless": [
+     1,
+     0.33,
+     0.0954,
+     0.025
     ]
    },
    "chrome": {
     "blood steps 0": 23.2,
-    "libjxl steps 0": 58.6,
-    "jxlrs steps 0": 65.7,
+    "libjxl steps 0": 58.7,
+    "jxlrs steps 0": 65.6,
     "oxide steps 0": 153,
-    "jsquash steps 0": 254,
+    "jsquash steps 0": 251,
     "chrome steps 0": 20.4,
-    "blood plain 0": 20.6,
-    "libjxl plain 0": 53.8,
-    "chrome plain 0": 17.6,
+    "blood plain 0": 20.4,
+    "libjxl plain 0": 53.7,
+    "chrome plain 0": 18.9,
     "blood gradient 0": 21.3,
-    "libjxl gradient 0": 52.4,
-    "chrome gradient 0": 15.5,
+    "libjxl gradient 0": 52.3,
+    "chrome gradient 0": 16.4,
     "blood steps 1": 17.4,
-    "blood steps 2": 10.4,
+    "blood steps 2": 10.3,
     "blood steps 3": 3.2,
     "blood same 1": 6.3,
     "blood same 2": 1.43,
-    "blood same 3": 0.357,
+    "blood same 3": 0.355,
+    "blood lossless 1": 3.6,
+    "blood lossless 2": 0.973,
+    "blood lossless 3": 0.283,
     "blood same 0": 19,
-    "openjph same 0": 51.5,
-    "blood lossless 0": 14,
-    "openjph lossless 0": 58.6,
-    "chrome jpeg 0": 18.4
+    "openjph same 0": 52.6,
+    "blood lossless 0": 14.3,
+    "openjph lossless 0": 59.4,
+    "chrome jpeg 0": 16.5
    },
    "native": {
     "blood steps 0": 18.8,
@@ -499,7 +544,7 @@
  ],
  "modules": {
   "jxl": {
-   "brotli": 31381,
+   "brotli": 31321,
    "memory": 1458176
   },
   "libjxl": {
@@ -519,7 +564,7 @@
    "memory": 8847360
   },
   "htj2k": {
-   "brotli": 26503,
+   "brotli": 27083,
    "memory": 901120
   },
   "openjph": {
