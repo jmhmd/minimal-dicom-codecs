@@ -454,7 +454,7 @@ priv fn any_tree(d: [u8], mut t: Tables, mut p: Planes, c: Code, i: u64, root: u
             let k = root
             while p.nodes[k].property >= 0 {
                 let v = match p.nodes[k].property {
-                    0 => i.to_i32(), 1 => stream, 2 => y.to_i32(), 3 => x.to_i32(), 4 => n.abs(), 5 => west.abs(), 6 => n, 7 => west,
+                    0 => i.to_i32(), 1 => stream, 2 => y.to_i32(), 3 => x.to_i32(), 4 => size_of(n), 5 => size_of(west), 6 => n, 7 => west,
                     8 => west - last, 9 => gradient, 10 => west - nw, 11 => nw - n, 12 => n - ne, 13 => n - nn, 14 => west - ww, 15 => g.property,
                     _ => other_plane(p, i, x, y, (p.nodes[k].property - 16).to_u64()),
                 }
@@ -502,7 +502,7 @@ priv fn other_plane(p: Planes, i: u64, x: u64, y: u64, property: u64) -> i32 {
         let west = if x > 0 { p.v[(at - 1) & V] } else { 0 }
         let n = if y > 0 { p.v[(at - o.w) & V] } else { west }
         let nw = if x > 0 && y > 0 { p.v[(at - o.w - 1) & V] } else { west }
-        return match property & 3 { 0 => v.abs(), 1 => v, 2 => (v - between(n, west, nw)).abs(), _ => v - between(n, west, nw) }
+        return match property & 3 { 0 => size_of(v), 1 => v, 2 => size_of(v - between(n, west, nw)), _ => v - between(n, west, nw) }
     }
     0
 }

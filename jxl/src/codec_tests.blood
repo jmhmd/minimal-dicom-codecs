@@ -130,6 +130,23 @@ test "damaged planes may have values of any size" {
     assert between(most, most - 2, most - 1) == most - 1 && between(0 - most, 0 - most, 0 - most) == 0 - most
 }
 
+test "the lowest value of a damaged plane has no opposite" {
+    let f = decoder()
+    let lowest: i32 = 0 - 2147483647 - 1
+    let (d, w): ([u8; 8], Weights) = ([0; 8], Weights { a: [0; 7], w: [0; 4], usual: false })
+    let c = Code { log_alpha: 0, repeats: NEVER, least: 0, form: 0, distances: 0, same: 0, tables: 0 }
+    for i in 0u64..2 { f.p.list[i] = Plane { at: 0, w: 2, h: 2, shift: 0 } }
+    // Both ways lead to a leaf that makes every value the lowest.
+    f.p.nodes[1] = Node { property: 0 - 1, split: lowest, left: 0, right: 1 }
+    for property in 4i32..6 {
+        f.p.nodes[0] = Node { property, split: 0, left: 1, right: 1 }
+        let r = Reader { at: 0, state: 0, copy: 0, from: 0, done: 0, width: 0 }
+        let status = try { any_tree(d, mut f.t, mut f.p, c, 0, 0, 0, w, mut r)?; 0u32 } catch { e => code(e) }
+        assert status == 0 && f.p.v[3] == lowest
+    }
+    assert other_plane(f.p, 1, 0, 0, 0) == lowest && other_plane(f.p, 1, 0, 0, 2) == lowest
+}
+
 test "a damaged block may ask for more coefficients than there are" {
     let f = decoder()
     f.asked = 1
