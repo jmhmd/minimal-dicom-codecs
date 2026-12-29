@@ -1,5 +1,6 @@
 // The headers of the image formats that arrive in DICOM files, and small repairs without which an encoder or a decoder refuses them.
 import { joined, reject } from "./dicom.mjs";
+import { same } from "./pixels.mjs";
 
 const damaged = (what) => reject("damaged", `the image data is damaged: ${what}`);
 const startsWith = (b, ...values) => values.every((v, i) => b[i] === v);
@@ -194,7 +195,8 @@ export function readJ2k(b) {
       head.signed = depths[0] > 127;
       head.halved = depths.some((_, i) => s[37 + 3 * i] !== 1 || s[38 + 3 * i] !== 1);
     } else if (mark === 0xff52) {
-      Object.assign(head, { order: s[1], layers: u16(s, 2), transform: s[4] === 1, levels: s[5], ht: (s[8] & 0x40) !== 0, reversible: s[9] === 1 });
+      Object.assign(head, { settings: [...s], order: s[1], layers: u16(s, 2), transform: s[4] === 1, levels: s[5] });
+      Object.assign(head, { ht: (s[8] & 0x40) !== 0, reversible: s[9] === 1 });
     } else if (mark === 0xff55) head.tlm = true;
     at = end;
   }
@@ -202,26 +204,47 @@ export function readJ2k(b) {
   return head;
 }
 
-/** Old software repeats the settings for each colour in the header of the first tile. The decoder refuses that, even where they are the same as before. */
-export function withoutRepeats(b) {
-  const main = {};
-  let at = 2;
-  for (; u16(b, at) !== 0xff90; at += 2 + u16(b, at + 2)) main[b[at + 1]] = b.subarray(at + 4, at + 2 + u16(b, at + 2));
-  const cod = main[0x52], qcd = main[0x5c], tile = at, same = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
-  if (!cod || !qcd || main[0x55]) return b; // with lengths in the header those would have to change too
-  const kept = [];
-  let gone = 0;
-  for (at += 12; u16(b, at) !== 0xff93; ) {
-    const end = at + 2 + u16(b, at + 2), s = b.subarray(at + 4, end), mark = b[at + 1];
-    if (!(end <= b.length)) damaged("the header of its first tile does not end");
-    if ((mark === 0x53 && s[1] === (cod[0] & 1) && same(s.subarray(2), cod.subarray(5))) || (mark === 0x5d && same(s.subarray(1), qcd))) gone += end - at;
-    else kept.push(b.subarray(at, end));
+/** The segments of a header, from `at` up to the mark `last`, and where that is. Nothing if the header does not end. */
+function segments(b, at, last) {
+  const all = [];
+  while (u16(b, at) !== last) {
+    const end = at + 2 + u16(b, at + 2);
+    if (!(end <= b.length)) return undefined;
+    all.push({ mark: b[at + 1], whole: b.subarray(at, end), inside: b.subarray(at + 4, end) });
     at = end;
   }
-  if (!gone) return b;
-  const sot = b.slice(tile, tile + 12), v = new DataView(sot.buffer);
-  if (v.getUint32(6)) v.setUint32(6, v.getUint32(6) - gone);
-  return joined([b.subarray(0, tile), sot, ...kept, b.subarray(at)]);
+  return { all, end: at };
+}
+
+/**
+ * Gives each size of an HTJ2K image a part of its own and the header their lengths, as OpenJPH does with pixels, so that the header alone tells where each size
+ * ends. OpenHTJ2K, which recodes without going through pixels, makes a single part. `endsOf` tells where the sizes end in it, the full one first.
+ */
+export function inParts(b, endsOf) {
+  const main = segments(b, 2, 0xff90), tile = main?.end, own = main && segments(b, tile + 12, 0xff93);
+  if (!own) return b; // The check of the result will tell what is wrong.
+  const length = u32(b, tile + 6), end = length ? tile + length : b.length - 2;
+  if (u16(b, end) === 0xff90) return b; // It is in parts already.
+  // Old software repeats the settings for each colour in the header of the first tile. The decoder refuses that, even where they are the same as before.
+  const [cod, qcd] = [0x52, 0x5c].map((mark) => main.all.find((s) => s.mark === mark)?.inside ?? []);
+  const repeated = ({ mark, inside: s }) =>
+    (mark === 0x53 && s[1] === (cod[0] & 1) && same(s.subarray(2), cod.subarray(5))) || (mark === 0x5d && same(s.subarray(1), qcd));
+  // Lengths of parts (TLM) and of packets (PLT) would not be right any more.
+  const head = joined([b.subarray(0, 2), ...main.all.filter((s) => s.mark !== 0x55).map((s) => s.whole)]);
+  const settings = joined(own.all.filter((s) => s.mark !== 0x58 && !repeated(s)).map((s) => s.whole));
+  const part = (i, count, before, data) => {
+    const all = joined([Uint8Array.of(0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 0, i, count), before, Uint8Array.of(0xff, 0x93), data]);
+    new DataView(all.buffer).setUint32(6, all.length);
+    return all;
+  };
+  const last = Uint8Array.of(0xff, 0xd9), one = joined([head, part(0, 1, settings, b.subarray(own.end + 2, end)), last]);
+  const ends = [...endsOf(one)].reverse(), start = head.length + 14 + settings.length;
+  const parts = ends.map((to, i) => part(i, ends.length, i ? new Uint8Array(0) : settings, one.subarray(i ? ends[i - 1] : start, to)));
+  const lengths = new DataView(new ArrayBuffer(6 + 6 * parts.length));
+  lengths.setUint32(0, 0xff550000 + lengths.byteLength - 2);
+  lengths.setUint16(4, 0x0060); // the first list, which gives the tile 2 bytes and the length 4
+  parts.forEach((p, i) => lengths.setUint32(8 + 6 * i, p.length));
+  return joined([head, new Uint8Array(lengths.buffer), ...parts, last]);
 }
 
 // ---- JPEG XL files made from JPEG files
@@ -236,6 +259,9 @@ function* boxes(b) {
     at = end;
   }
 }
+
+/** Whether the file has what it takes to rebuild the JPEG file that it was made from. */
+export const holdsJpeg = (b) => b[0] === 0 && [...boxes(b)].some(({ type }) => type === "jbrd");
 
 // If a JPEG file had to be repaired first, a box of our own at the end tells how to undo that: where, how many bytes to cut, and what to put there. JPEG XL
 // decoders skip boxes that they do not know.

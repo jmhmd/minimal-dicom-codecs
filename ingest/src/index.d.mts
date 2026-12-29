@@ -26,19 +26,19 @@ export type Reason =
   | "colour"
   /** JPEG with arithmetic coding, in several layers of size, or with colour channels of unusual sizes. */
   | "jpeg-kind"
-  /** Lossy JPEG 2000 in several tiles, or HTJ2K in several tiles or quality layers. */
+  /** Lossy JPEG 2000 or lossy HTJ2K in several tiles. */
   | "tiles"
-  /** JPEG XL that was not made from a JPEG file. */
+  /** JPEG XL from which no JPEG file can be rebuilt. */
   | "jxl-not-jpeg"
   /** An overlay lies in the unused bits of the pixels, and would be lost. */
   | "overlay-in-pixels"
-  /** The result was not right. This is a mistake in a codec, not in the image. */
+  /** The result was not right. That is a mistake in a codec or, in lossy JPEG 2000 and HTJ2K, damage that only our decoder has noticed. */
   | "check-failed";
 
 /** How the image data arrived. */
 export type Kind =
   | "uncompressed" | "deflate" | "rle" | "jpeg" | "jpeg-12-bit" | "jpeg-lossless" | "jpeg-ls" | "jpeg-ls-near" | "jpeg-2000" | "jpeg-2000-lossy" | "htj2k"
-  | "jpeg-xl";
+  | "htj2k-lossy" | "jpeg-xl";
 
 export interface Rejected {
   rejected: { reason: Reason; message: string };
@@ -120,9 +120,15 @@ export interface Pixels {
  * they make are checked in the same way, whoever made them. What the functions named `…ToPixels` give is taken as right.
  */
 export interface Codecs {
-  /** HTJ2K without loss, in one tile and one quality layer, in the order RPCL with all lengths in the header (TLM). `transform`: the colour transform RCT. */
+  /**
+   * HTJ2K without loss: one tile, one quality layer, blocks of 64 x 64, the order RPCL, a part for each size and their lengths in the header (TLM). `transform`: the
+   * colour transform RCT.
+   */
   pixelsToHtj2k(image: Pixels, options: { transform: boolean; levels: number }): Later<Uint8Array>;
-  /** Recodes a JPEG 2000 codestream as HTJ2K, in the same order and with TLM, without changing the picture. */
+  /**
+   * Recodes a JPEG 2000 codestream as HTJ2K, or puts one that is HTJ2K already in order, without changing the picture: one quality layer and the order RPCL.
+   * ingest() makes the parts and the lengths in the header itself.
+   */
   jpeg2000ToHtj2k(codestream: Uint8Array): Later<Uint8Array>;
   /** Packs a JPEG file with all it takes to rebuild it, with `steps` so that 1:4 and 1:2 come before the rest, as with cjxl --progressive_ac. */
   jpegToJxl(jpeg: Uint8Array, options: { steps: boolean }): Later<Uint8Array>;

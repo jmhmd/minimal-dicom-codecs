@@ -6,10 +6,11 @@ const SYNTAXES = "00083002";
 
 /** `ingest` as it comes from createIngest(), our two decoders, and read(name), which gives the bytes of a file. */
 export async function check(ingest, decoders, read) {
-  const expected = JSON.parse(new TextDecoder().decode(await read("expected.json"))), wrong = [];
+  const expected = JSON.parse(new TextDecoder().decode(await read("expected.json"))), wrong = [], seen = {};
   for (const [name, wanted] of Object.entries(expected)) {
     try {
-      await (wanted.reason ? refused : wanted.deflated ? deflated : converted)(ingest, decoders, await read(`${name}.dcm`), wanted);
+      const { picture, file } = (await (wanted.reason ? refused : wanted.deflated ? deflated : converted)(ingest, decoders, await read(`${name}.dcm`), wanted)) ?? {};
+      if (picture) same(file, (seen[picture] ??= file), "the hash of the frames, which are the same picture as in another file,");
     } catch (e) {
       wrong.push(`${name}: ${e.message}`);
     }
@@ -22,6 +23,19 @@ async function refused(ingest, _, bytes, { reason }) {
   ok(rejected, "it was not refused");
   same(rejected.reason, reason, "the reason");
   ok(!early || early.reason === reason, `check() refuses it for another reason, ${early?.reason}`);
+}
+
+/** The settings in the header of an HTJ2K frame, the lengths of its parts according to the header, and those that they have. */
+function built(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length), told = [], parts = [];
+  let settings, at = 2;
+  for (let end; v.getUint16(at) !== 0xff90; at = end) {
+    end = at + 2 + v.getUint16(at + 2);
+    if (v.getUint16(at) === 0xff52) settings = [...b.subarray(at + 4, end)];
+    if (v.getUint16(at) === 0xff55) for (let k = at + 8; k < end; k += 6) told.push(v.getUint32(k));
+  }
+  for (; v.getUint16(at) === 0xff90; at += v.getUint32(at + 6)) parts.push(v.getUint32(at + 6));
+  return { settings, told, parts };
 }
 
 async function converted(ingest, decoders, bytes, wanted) {
@@ -38,6 +52,11 @@ async function converted(ingest, decoders, bytes, wanted) {
     const decoder = decoders[jxl ? "jxl" : "htj2k"], p = decoder.decode(b), last = breakpoints.length - 1;
     same([p.width, p.height, p.components, p.pixels.constructor.name], [metadata["00280011"].Value[0], metadata["00280010"].Value[0], metadata["00280002"].Value[0], wanted.type], "a frame");
     pixels.push(p.pixels);
+    if (!jxl) {
+      const { settings, told, parts } = built(b), [flags, order, , layers, transform, levels, ...blocks] = settings;
+      same([order, layers, told, parts.length], [2, 1, parts, levels + 1], "the order, the quality layers, the lengths in the header and the number of parts");
+      if (transferSyntax.endsWith(".202")) same([flags, transform === 1, blocks], [0, wanted.label === "YBR_RCT", [4, 4, 0x40, 1]], "the settings of HTJ2K without loss");
+    }
     // Without steps only the smallest size of a JPEG XL file can come before the rest, and does not in files as small as here.
     ok(breakpoints.every((n, k) => (k === 0 ? n <= b.length : wanted.steps ? n < breakpoints[k - 1] : n === breakpoints[k - 1])), `the sizes take ${breakpoints}`);
     if (wanted.sizes) same(breakpoints.length, wanted.sizes, "the number of sizes");
@@ -55,10 +74,13 @@ async function converted(ingest, decoders, bytes, wanted) {
   if (wanted.metadata) header(metadata, wanted.metadata);
   // The complete file has the same in it, and stays as it is from now on.
   const again = await ingest(r.toFile()), bare = (frames) => frames.map((f) => ({ ...f, bytes: undefined }));
-  same([again.from, again.transferSyntax, Object.keys(again.changes)], [format, transferSyntax, [SYNTAXES]], "the complete file");
+  same([again.from, again.transferSyntax, Object.keys(again.changes)], [transferSyntax.endsWith(".203") ? "htj2k-lossy" : format, transferSyntax, [SYNTAXES]], "the complete file");
   same(again.metadata, metadata, "the header of the complete file");
   same(bare(again.frames), bare(frames), "what comes with the frames of the complete file");
-  same(await hash(again.frames.map((f) => f.bytes)), await hash(frames.map((f) => f.bytes)), "the hash of its frames");
+  const file = await hash(frames.map((f) => f.bytes));
+  same(await hash(again.frames.map((f) => f.bytes)), file, "the hash of its frames");
+  // However a picture arrives, it becomes the same file. Only what is recoded without going through pixels keeps some settings.
+  return transferSyntax.endsWith(".203") ? undefined : { picture: [transferSyntax, wanted.label, metadata["00280101"].Value, wanted.pixels ?? wanted.jpeg, wanted.steps].join(), file };
 }
 
 async function inflated(bytes, inFile = false) {

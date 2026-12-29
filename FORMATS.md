@@ -1,8 +1,8 @@
 # What each DICOM image format becomes
 
 What to store an incoming image as so that the two decoders here can show it, and what to leave as it came. In short: images without loss become HTJ2K
-without loss, JPEG files are packed as JPEG XL, segmentations and floating-point maps are deflated, and the rest stays as it is.
-[`ingest()`](ingest/README.md) does all of this.
+without loss, JPEG files are packed as JPEG XL, segmentations and floating-point maps are deflated, and the rest stays as it is. Files that arrive in HTJ2K or
+JPEG XL are coded again with the [same settings](ingest/README.md#what-it-takes-care-of) as all others. [`ingest()`](ingest/README.md) does all of this.
 
 ## Converted
 
@@ -17,15 +17,16 @@ Transfer syntaxes are given without their common beginning, `1.2.840.10008.1.2`.
 | JPEG-LS lossless | `.4.80` | HTJ2K without loss | +6 to +12% | every pixel |
 | JPEG 2000 lossless | `.4.90` | HTJ2K without loss | +8% | every pixel |
 | JPEG, 8 bits | `.4.50`, sometimes `.4.51` | JPEG XL | −8 to −28% | the JPEG file, byte for byte |
-| JPEG 2000, lossy | `.4.91` | HTJ2K, recoded without going through pixels | +8 to +11% | the picture, **not the file** |
+| JPEG 2000, lossy | `.4.91` | HTJ2K, recoded without going through pixels | +8 to +12% | the picture, **not the file** |
 | JPEG, 12 bits | `.4.51` | HTJ2K without loss | CT +86%, more if strongly compressed | the picture, **not the file** |
 | JPEG-LS near-lossless | `.4.81` | HTJ2K without loss | +50 to +100%, by the error it allowed | the picture, **not the file** |
-| HTJ2K | `.4.201`, `.4.202`, `.4.203` | as it is | | everything |
-| JPEG XL made from a JPEG file | `.4.111` | as it is | | everything |
+| HTJ2K without loss | `.4.201`, `.4.202` | HTJ2K without loss | about the same | every pixel |
+| HTJ2K, lossy | `.4.203` | HTJ2K, rearranged without going through pixels | about the same | the picture, **not the file** |
+| JPEG XL made from a JPEG file | `.4.111`, sometimes `.4.112` | JPEG XL | about the same; +3% if it did not load in steps before | the JPEG file, byte for byte |
 | Segmentations (DICOM SEG) and other images of 1 bit | any of these without loss | [deflate](#deflate) | uncompressed −96%; JPEG-LS −3 to +8% | every pixel |
 | Floating-point numbers, as in parametric maps | uncompressed or `.1.99` | [deflate](#deflate), only as a complete file | if uncompressed: −66% | every pixel |
 
-The rows with "not the file" lose no further quality, but the original cannot be rebuilt. If it has to be, leave these three as they came. In DICOM the
+The rows with "not the file" lose no further quality, but the original cannot be rebuilt. If it has to be, leave these four as they came. In DICOM the
 results are `.4.202` (HTJ2K without loss), `.4.203` (lossy HTJ2K) and `.4.111` (JPEG XL), or `.4.112` for JPEG files labelled MONOCHROME1, which `.4.111` does
 not allow.
 
@@ -69,9 +70,9 @@ The last column is the reason that `ingest()` gives.
 | JPEG with 4:1:1 colour or arithmetic coding | libjxl cannot pack it | `jpeg-kind` |
 | JPEG whose two colour channels differ in size | libjxl packs it, but the decoder refuses it | `jpeg-kind` |
 | CMYK, or colour with negative numbers | libjxl cannot pack the first, and the second was left out; none seen | `colour` |
-| Lossy JPEG 2000 in several tiles | it can be recoded, but the decoder refuses it; none seen so far | `tiles` |
-| HTJ2K in several tiles or quality layers | the decoder refuses it | `tiles` |
+| Lossy JPEG 2000 or lossy HTJ2K in several tiles | the decoder refuses it, and a single tile cannot be made without going through pixels; none seen so far | `tiles` |
 | JPEG XL that never was a JPEG file (`.4.110`, often `.4.112`) | the decoder refuses it | `jxl-not-jpeg` |
+| JPEG XL made from a JPEG file, but without the data to rebuild that | it cannot be packed again, and nothing would show whether it is right | `jxl-not-jpeg` |
 | More than 65,535 pixels wide or high, or more than 44.7 megapixels (grey HTJ2K: 134) | the decoders refuse it. Slides are no problem, since they come in tiles | `too-large` |
 | Segmentations with more than 1 GB of pixels as a complete file, and files in `.1.99` with more than 1 GB inside | too much for browsers in one piece. The first can still be had as single frames (`save`) | `too-large` |
 | An overlay in the unused bits of the pixels, as in some old files | it would be lost | `overlay-in-pixels` |
@@ -110,6 +111,10 @@ images that are too large, and for video. Cornerstone's loader also reads JPEG, 
 13. **Frames of 1 bit** follow each other without a gap in uncompressed files and in `.1.99`, so one can begin inside a byte. In `.8.1` each begins with a new
     byte, and in RLE each pixel takes a byte.
 14. **Cut off the last byte of a deflated fragment if it is one too many.** DICOM adds a zero to odd lengths, and browsers refuse it.
+15. **Give each resolution of an HTJ2K file a part of its own, and the header their lengths (TLM).** Then the header alone tells how much to load. OpenHTJ2K
+    writes a single part without lengths when it recodes, so divide it afterwards. For slides in tiles of 256 × 256 that adds 1% to the size.
+16. **Do not trust files that arrive in HTJ2K or JPEG XL to load in steps.** In HTJ2K the smallest resolution of a colour image can need 71% of the file, by the
+    order it was written in. JPEG XL needs all of it for 1:4 and 1:2 unless it was packed with `--progressive_ac`.
 
 ## What this rests on
 
@@ -120,10 +125,10 @@ encoders are in `ingest/`.
 980 of 981 frames came out right, and 437 of them were checked again after the decoder had learned 32 bits. The other one is a JPEG file as in rule 9: it was
 compared with what libjpeg-turbo showed, which was already wrong, so this only came out later. Left over were damaged files, kinds from the second table, and
 radiation dose, which was tested later with 24 further files: every value was right. Sizes are for frames of at least 20 KB, since tiny ones can grow. Those
-for 8-bit JPEG are from [the benchmarks](jxl/README.md), and the +11% for JPEG 2000 is from
-[slides](PATHOLOGY-RESEARCH.md#from-jpeg-2000-to-htj2k-without-loss).
+for 8-bit JPEG are from [the benchmarks](jxl/README.md), and the +12% for JPEG 2000 is from 600 tiles of slides.
 
-710 of these files went through `ingest()` later, among them that JPEG file, which is right there. [More on that](ingest/README.md#building-and-checking).
+710 of these files went through `ingest()` later, among them that JPEG file, which is right there. Only two different ones are HTJ2K and none is JPEG
+XL, and the Imaging Data Commons has neither, so these rows were tested with files made for it. [More on that](ingest/README.md#building-and-checking).
 
 With 31 public segmentations HTJ2K was compared with deflate. It took 1.8 times the bytes for 11 with 1 bit, 2 times for 2 that came as JPEG-LS, and 3.5 times for
 18 uncompressed ones with 8 or 16 bits. In five label maps, 0.1 to 10% of the pixels at edges had a label at half size that is not there at full size. The −96% is

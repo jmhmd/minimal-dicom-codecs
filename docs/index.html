@@ -64,10 +64,10 @@
         <div>
           <h2>Goals</h2>
           <ol class="plain-list">
-            <li>Decoders that are small, fast and need little memory in WebAssembly, on one thread. Native speed comes second.</li>
+            <li>Decoders that are small, fast and need little memory in WebAssembly, on one thread. They also run as native code, for example on a server, but the browser has priority.</li>
             <li>Lower-resolution images (subresolutions) from the first part of a file, without storing previews.</li>
             <li>Conversion without added loss, and a check of every image.</li>
-            <li>Fixed encoder settings, so that every file suits the decoders.</li>
+            <li>The same fixed encoder settings for every file, also for those that arrive in HTJ2K or JPEG XL, so that all of them suit the decoders.</li>
             <li>Standard files that other software can read.</li>
             <li>Decoders without unsafe code.</li>
           </ol>
@@ -124,6 +124,7 @@
             <tbody>
               <tr><td>CT, MR, X-ray and most other images, uncompressed or in an older format</td><td>HTJ2K</td><td>the pixels; those of lossy JPEG 2000 to within 1, from rounding</td></tr>
               <tr><td>JPEG files with 8 bits, such as ultrasound and most pathology slides</td><td>JPEG XL</td><td>the JPEG file, byte for byte</td></tr>
+              <tr><td>HTJ2K, and JPEG XL made from JPEG files</td><td>the same format, coded again with the settings used here</td><td>the pixels, or the JPEG file</td></tr>
               <tr><td>Segmentations (DICOM SEG) and floating-point maps</td><td>deflate, which browsers can read without a decoder</td><td>every pixel</td></tr>
               <tr><td>Video, damaged files and a few rare kinds</td><td>not converted</td><td>the original</td></tr>
             </tbody>

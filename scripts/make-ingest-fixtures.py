@@ -159,10 +159,11 @@ file("jpeg-2000-tiles", ".4.91", [tiled(colour, irreversible=True, quality_mode=
 file("jpeg-2000-tiles-exact", ".4.90", [tiled(grey)], grey, 8); becomes("jpeg-2000-tiles-exact", "jpeg-2000", ".4.202", grey)
 ht = lambda a, **k: ic.htj2k_encode(a, **{"reversible": True, "prog_order": "RPCL", "tlm": True, "tilepart": "RESOLUTIONS", **k})
 file("htj2k", ".4.202", [ht(cr, bitspersample=12)], cr, 12); becomes("htj2k", "htj2k", ".4.202", cr)
-file("htj2k-tiles", ".4.201", [ht(cr, bitspersample=12, tile=(32, 32))], cr, 12); refused("htj2k-tiles", "tiles")
+file("htj2k-tiles", ".4.201", [ht(cr, bitspersample=12, tile=(32, 32))], cr, 12); becomes("htj2k-tiles", "htj2k", ".4.202", cr)
 
 # ---- JPEG XL
-packed = [ic.jpegxl_encode_jpeg(j, usecontainer=True) for j in photo]; file("jpeg-xl", ".4.111", packed, colour, 8, "YBR_FULL_422"); becomes("jpeg-xl", "jpeg-xl", ".4.111", rgb, label="YBR_FULL_422", exact=False, jpeg=photo, steps=False)
+pack = lambda j: ic.jpegxl_encode_jpeg(j, usecontainer=True)  # without steps
+file("jpeg-xl", ".4.111", [pack(j) for j in photo], colour, 8, "YBR_FULL_422"); becomes("jpeg-xl", "jpeg-xl", ".4.111", rgb, LOSSY, "YBR_FULL_422", False, photo)
 file("jpeg-xl-lossless", ".4.110", [ic.jpegxl_encode(colour, lossless=True)], colour, 8, "RGB"); refused("jpeg-xl-lossless", "jxl-not-jpeg")
 
 # ---- frames in several fragments, with a table of offsets that is wrong or empty, and an end mark too many
@@ -239,6 +240,28 @@ d = file("segmentation-odd", ".1", bits(masks[0]), grey, 1, **one); (OUT / "segm
 for name, syntax, frame, bits_, reason in (("jpeg", ".4.50", ic.jpeg8_encode(chance, 95), 8, "segmentation"), ("htj2k-lossy", ".4.202", ht(chance, reversible=False), 8, "segmentation"), ("htj2k-as-lossy", ".4.203", ht(chance), 8, "segmentation"),
     ("more-bits", ".4.80", ic.jpegls_encode(chance, 0), 1, "header"), ("larger", ".5", rle(labels), 1, "damaged"), ("short", ".8.1", deflated(bits(masks[0])[:-1]), 1, "damaged"), ("long", ".8.1", deflated(bits(*masks)), 1, "header")):
     file("segmentation-" + name, syntax, [frame], grey, bits_, **{**seg, "BitsAllocated": bits_}); refused("segmentation-" + name, reason)
+
+# ---- HTJ2K and JPEG XL with other settings than ours
+other = dict(prog_order="CPRL", tlm=False, tilepart=None, resolutions=3, block_size=(32, 32)); lossy = dict(reversible=False, level=0.01)
+file("htj2k-other-settings", ".4.201", [ht(colour, rgb=False, **other)], colour, 8, "RGB"); becomes("htj2k-other-settings", "htj2k", ".4.202", colour, LABEL, "YBR_RCT", sizes=6)
+file("htj2k-dose", ".4.202", [ht(dose, bitspersample=22, block_size=(32, 32))], dose, 22); becomes("htj2k-dose", "htj2k", ".4.202", dose)  # only the blocks are not ours
+file("htj2k-noise", ".4.201", [ht(noise)], noise, 32); refused("htj2k-noise", "too-many-bits")
+def layers(a, **k):
+    """With a second quality layer in which every packet is empty: one byte for each size of each colour."""
+    j = bytearray(ht(a, **{**k, "prog_order": "LRCP", "tlm": False, "tilepart": None})); cod, sot = j.index(b"\xff\x52"), j.index(b"\xff\x90"); empty = bytes((j[cod + 9] + 1) * (3 if a.ndim > 2 else 1)); j[cod + 7] = 2
+    j[sot + 6:sot + 10] = struct.pack(">I", struct.unpack(">I", j[sot + 6:sot + 10])[0] + len(empty)); return bytes(j[:-2]) + empty + b"\xff\xd9"
+file("htj2k-layers", ".4.201", [layers(cr, bitspersample=12)], cr, 12); becomes("htj2k-layers", "htj2k", ".4.202", cr)
+j = ht(colour, **lossy, **other); seen = ic.htj2k_decode(j)
+file("htj2k-lossy", ".4.203", [j], colour, 8, "YBR_ICT"); becomes("htj2k-lossy", "htj2k-lossy", ".4.203", seen, LOSSY, "YBR_ICT", False, sizes=3)
+file("htj2k-lossy-layers", ".4.203", [layers(colour, **lossy, **other)], colour, 8, "YBR_ICT"); becomes("htj2k-lossy-layers", "htj2k-lossy", ".4.203", seen, LOSSY, "YBR_ICT", False, sizes=3)
+file("htj2k-lossy-tiles", ".4.203", [ht(colour, tile=(32, 32), **lossy)], colour, 8, "YBR_ICT"); refused("htj2k-lossy-tiles", "tiles")
+file("htj2k-exact", ".4.203", [ht(colour, **other)], colour, 8, "YBR_RCT"); becomes("htj2k-exact", "htj2k-lossy", ".4.203", colour, "", "YBR_RCT", sizes=3)
+file("jpeg-xl-slide", ".4.111", [pack(direct)], colour, 8, "RGB", SOPClassUID=SLIDE); becomes("jpeg-xl-slide", "jpeg-xl", ".4.111", ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB"), LOSSY, "RGB", False, [direct], False)
+# libjxl took this one for brightness and colour differences, so that is what it shows, whatever the file says.
+file("jpeg-xl-unmarked", ".4.111", [pack(bare)], colour, 8, "RGB"); becomes("jpeg-xl-unmarked", "jpeg-xl", ".4.111", ic.jpegxl_decode(pack(bare)), f"{LABEL} {LOSSY}", "YBR_FULL_422", False, [bare])
+j = pack(photo[0]); at = j.index(b"jbrd") - 4; file("jpeg-xl-no-jpeg", ".4.111", [j[:at] + j[at + struct.unpack(">I", j[at:at + 4])[0]:]], colour, 8, "YBR_FULL_422"); refused("jpeg-xl-no-jpeg", "jxl-not-jpeg")
+file("jpeg-xl-damaged", ".4.111", [j[:-len(j) // 3]], colour, 8, "YBR_FULL_422"); refused("jpeg-xl-damaged", "damaged")
+high = dose.copy(); high[1, 24] = 2**32 - 9; file("dose-high", ".1", high.tobytes(), high, 32); becomes("dose-high", "uncompressed", ".4.202", high)  # beyond what OpenJPEG reads
 
 (OUT / "expected.json").write_text(json.dumps(expected, indent=0, ensure_ascii=False) + "\n")
 print(len(expected), "files,", sum(f.stat().st_size for f in OUT.iterdir()) // 1000, "KB")

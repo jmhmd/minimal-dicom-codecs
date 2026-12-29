@@ -14,6 +14,7 @@ import { check } from "../ingest/check.mjs";
 
 const ROOT = new URL("../", import.meta.url), DATA = new URL("ingest/testdata/", ROOT), read = (name) => readFile(new URL(name, DATA)), args = process.argv.slice(2);
 const { CodecError, createIngest } = await import(new URL("build/dist/ingest/node.mjs", ROOT)), { standardCodecs, webAssembly } = await import(new URL("build/dist/ingest/codecs.mjs", ROOT));
+const { dicomFile, element, readDicom } = await import(new URL("build/dist/ingest/dicom.mjs", ROOT));
 
 async function files(native) {
   const [htj2k, jxl] = await Promise.all(["htj2k", "jxl"].map(async (name) => (await import(new URL(`web/${name}.mjs`, ROOT))).createDecoder(await readFile(new URL(`build/dist/${name}.wasm`, ROOT)))));
@@ -44,6 +45,11 @@ async function hands(native) {
   const one = deflateRawSync(new Uint8Array(2 ** 24)), item = Buffer.alloc(8 + one.length + (one.length % 2)); item.write("feff00e0", "hex"); item.writeUInt32LE(item.length - 8, 4); one.copy(item, 8);
   const large = Buffer.concat([start, Buffer.from("feff00e000000000", "hex"), ...Array(65).fill(item), Buffer.from("feffdde000000000", "hex")]);
   assert.equal((await ingest(large)).rejected.reason, "too-large"); await assert.rejects(ingest(large, { save: () => { throw new Error("got one"); } }), /got one/);
+  // Slides are packed without steps and everything else with them, also if it arrives as JPEG XL that is not.
+  const slide = await ingest(await read("slide.dcm")), { set } = await readDicom(new Blob([await read("slide.dcm")])), hasSteps = ({ frames }) => frames.map(({ breakpoints: b }) => b[2] < b[0]);
+  const as = (classUid, { transferSyntax, frames }) => ingest(dicomFile(new Map([...set, [0x00080016, element("UI", classUid)]]), transferSyntax, frames.map((f) => f.bytes)));
+  const photo = await as("1.2.840.10008.5.1.4.1.1.7", slide), back = await as("1.2.840.10008.5.1.4.1.1.77.1.6", photo);
+  assert.deepEqual([hasSteps(slide), hasSteps(photo)], [[false, false], [true, true]]); assert.deepEqual(back.frames, slide.frames);
   // What is in sequences goes into the new file byte for byte. The items of this one have no length.
   const whole = await read("header.dcm"), at = whole.indexOf(Buffer.from("0800401153510000ffffffff", "hex")) + 12, end = whole.indexOf(Buffer.from("feffdde000000000", "hex"), at);
   assert.ok(end > at && whole.readUInt32LE(at + 4) === 0xffffffff && Buffer.from(await (await ingest(whole)).toFile().arrayBuffer()).includes(whole.subarray(at, end)));
@@ -63,19 +69,31 @@ async function codecs(native) {
   const changing = (change) => new TransformStream({ transform: (b, out) => out.enqueue(change(b)) });
   const through = ({ readable, writable }, change) => ({ writable, readable: readable.pipeThrough(changing(change)) });
   const before = (change, { readable, writable }) => { const first = changing(change); first.readable.pipeTo(writable).catch(() => {}); return { writable: first.writable, readable }; };
+  const withoutLengths = (b) => { const at = b.findIndex((v, i) => v === 0xff && b[i + 1] === 0x55); return Buffer.concat([b.subarray(0, at), b.subarray(at + 4 + b[at + 3] - 2)]); };
+  const file = await read("htj2k-dose.dcm"), otherBlocks = file.subarray(file.indexOf("ff4fff51", 0, "hex"), file.lastIndexOf("ffd9", file.length, "hex") + 2);
   const failed = ["check-failed"], cases = [
     ["implicit", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k({ ...p, pixels: p.pixels.map((v, i) => v ^ (i === 99)) }, o) }, failed],
     ["implicit", { pixelsToHtj2k: async (p, o) => spoiled(await right.pixelsToHtj2k(p, o)) }, failed],
     ["planar", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k({ ...p, width: p.height, height: p.width }, o) }, failed],
     ["implicit", { pixelsToHtj2k: async () => new Uint8Array(0) }, failed],
+    ["implicit", { pixelsToHtj2k: async (p, o) => withoutLengths(await right.pixelsToHtj2k(p, o)) }, failed],
+    ["implicit", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k(p, { ...o, levels: o.levels - 1 }) }, failed],
+    ["implicit", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k({ ...p, bits: p.bits + 1 }, o) }, failed],
+    ["planar", { pixelsToHtj2k: (p, o) => right.pixelsToHtj2k(p, { ...o, transform: false }) }, failed],
+    ["dose", { pixelsToHtj2k: () => otherBlocks }, failed],
     ["implicit", { pixelsToHtj2k: () => { throw new CodecError("no"); } }, failed],
     ["jpeg", { jpegToJxl: (b) => right.jpegToJxl(b, { steps: false }) }, failed],
+    ["slide", { jpegToJxl: (b) => right.jpegToJxl(b, { steps: true }) }, failed],
     ["jpeg", { jpegToJxl: async (b, o) => spoiled(await right.jpegToJxl(b, o)) }, failed],
     ["jpeg", { jxlToJpeg: async (b) => spoiled(await right.jxlToJpeg(b)) }, failed],
     ["jpeg", { jpegToJxl: async () => { throw new CodecError("out of memory"); } }, ["too-large"]],
     ["jpeg-2000-lossy", { jpeg2000ToHtj2k: async (b) => spoiled(await right.jpeg2000ToHtj2k(b)) }, failed],
     ["jpeg-2000-lossy", { jpeg2000ToPixels: async (b) => brighter(await right.jpeg2000ToPixels(b)) }, failed],
+    ["jpeg-2000-lossy", { jpeg2000ToHtj2k: async () => new Uint8Array(0) }, failed],
+    ["htj2k-lossy", { jpeg2000ToHtj2k: (b) => b }, failed],
+    ["htj2k", { jpeg2000ToPixels: async (b) => brighter(await right.jpeg2000ToPixels(b)) }, failed],
     ["jpeg-2000", { jpeg2000ToPixels: () => { throw new CodecError("no"); } }, ["damaged"]],
+    ["jpeg-xl", { jxlToJpeg: () => { throw new CodecError("no"); } }, ["damaged"]],
     ["jpeg-ls", { jpegLsToPixels: async (b) => ({ ...(await right.jpegLsToPixels(b)), width: 74 }) }, ["header"]],
     ...["segmentation-frames", "float"].flatMap((name) => [
       [name, { deflate: () => through(right.deflate(), (b) => spoiled(b)) }, failed],

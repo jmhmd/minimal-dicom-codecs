@@ -13,10 +13,11 @@ Pages: [summary](https://jmhmd.github.io/minimal-dicom-codecs/), [HTJ2K decoder 
 
 ## Goals
 
-1. Decoders that are small, fast and need little memory in WebAssembly, on one thread. Native speed comes second.
+1. Decoders that are small, fast and need little memory in WebAssembly, on one thread. They also run as native code, for example on a server, but the
+   browser has priority.
 2. Lower-resolution images (subresolutions) from the first part of a file, without storing previews.
 3. Conversion without added loss, and a check of every image.
-4. Fixed encoder settings, so that every file suits the decoders.
+4. The same fixed encoder settings for every file, also for those that arrive in HTJ2K or JPEG XL, so that all of them suit the decoders.
 5. Standard files that other software can read.
 6. Decoders without unsafe code.
 
@@ -49,6 +50,7 @@ Both decoders run as WebAssembly or native code.
 |---|---|---|
 | CT, MR, X-ray and most other images, uncompressed or in an older format | HTJ2K | the pixels; those of lossy JPEG 2000 to within 1, from rounding |
 | JPEG files with 8 bits, such as ultrasound and most pathology slides | JPEG XL | the JPEG file, byte for byte |
+| HTJ2K, and JPEG XL made from JPEG files | the same format, coded again with the settings used here | the pixels, or the JPEG file |
 | Segmentations (DICOM SEG) and floating-point maps | deflate, which browsers can read without a decoder | every pixel |
 | Video, damaged files and a few rare kinds | not converted | the original |
 

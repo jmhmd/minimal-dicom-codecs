@@ -603,15 +603,26 @@
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
 "htj2k-tiles": {
-"reason": "tiles"
+"from": "htj2k",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
 "jpeg-xl": {
 "from": "jpeg-xl",
 "transferSyntax": "1.2.840.10008.1.2.4.111",
 "label": "YBR_FULL_422",
 "frames": 2,
-"changes": [],
-"steps": false,
+"changes": [
+"00282110",
+"00282112",
+"00282114"
+],
+"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -1402,5 +1413,156 @@
 },
 "segmentation-long": {
 "reason": "header"
+},
+"htj2k-other-settings": {
+"from": "htj2k",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "YBR_RCT",
+"frames": 1,
+"changes": [
+"00280004"
+],
+"steps": true,
+"type": "Uint8Array",
+"pixels": "91076e0ceb24669284a6339601a6debbdf549157",
+"sizes": 6
+},
+"htj2k-dose": {
+"from": "htj2k",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint32Array",
+"pixels": "0b2800cdb871c04bd6fb2024bbd070301197a4c4"
+},
+"htj2k-noise": {
+"reason": "too-many-bits"
+},
+"htj2k-layers": {
+"from": "htj2k",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint16Array",
+"pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
+},
+"htj2k-lossy": {
+"from": "htj2k-lossy",
+"transferSyntax": "1.2.840.10008.1.2.4.203",
+"label": "YBR_ICT",
+"frames": 1,
+"changes": [
+"00282110",
+"00282112",
+"00282114"
+],
+"steps": true,
+"type": "Uint8Array",
+"means": [
+[
+129.71,
+150.98,
+102.91
+]
+],
+"sizes": 3
+},
+"htj2k-lossy-layers": {
+"from": "htj2k-lossy",
+"transferSyntax": "1.2.840.10008.1.2.4.203",
+"label": "YBR_ICT",
+"frames": 1,
+"changes": [
+"00282110",
+"00282112",
+"00282114"
+],
+"steps": true,
+"type": "Uint8Array",
+"means": [
+[
+129.71,
+150.98,
+102.91
+]
+],
+"sizes": 3
+},
+"htj2k-lossy-tiles": {
+"reason": "tiles"
+},
+"htj2k-exact": {
+"from": "htj2k-lossy",
+"transferSyntax": "1.2.840.10008.1.2.4.203",
+"label": "YBR_RCT",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint8Array",
+"pixels": "91076e0ceb24669284a6339601a6debbdf549157",
+"sizes": 3
+},
+"jpeg-xl-slide": {
+"from": "jpeg-xl",
+"transferSyntax": "1.2.840.10008.1.2.4.111",
+"label": "RGB",
+"frames": 1,
+"changes": [
+"00282110",
+"00282112",
+"00282114"
+],
+"steps": false,
+"type": "Uint8Array",
+"means": [
+[
+129.71,
+150.93,
+102.78
+]
+],
+"jpeg": "eff9e28a24d73ac44e86ea02f0fdb9ed79256040"
+},
+"jpeg-xl-unmarked": {
+"from": "jpeg-xl",
+"transferSyntax": "1.2.840.10008.1.2.4.111",
+"label": "YBR_FULL_422",
+"frames": 1,
+"changes": [
+"00280004",
+"00282110",
+"00282112",
+"00282114"
+],
+"steps": true,
+"type": "Uint8Array",
+"means": [
+[
+98.74,
+139.8,
+166.15
+]
+],
+"jpeg": "1f629bc4f8bb4f6681d24bf3ce930ed757f5a41a"
+},
+"jpeg-xl-no-jpeg": {
+"reason": "jxl-not-jpeg"
+},
+"jpeg-xl-damaged": {
+"reason": "damaged"
+},
+"dose-high": {
+"from": "uncompressed",
+"transferSyntax": "1.2.840.10008.1.2.4.202",
+"label": "MONOCHROME2",
+"frames": 1,
+"changes": [],
+"steps": true,
+"type": "Uint32Array",
+"pixels": "38fc005eeacab281404cacf88c9f64a5e23d1ee3"
 }
 }

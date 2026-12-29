@@ -1,8 +1,8 @@
 # From DICOM images to files for the decoders
 
 `ingest()` takes a DICOM image as it arrives and gives frames in the format that suits it, HTJ2K or JPEG XL, each checked with the decoder that will show it.
-Segmentations and floating-point maps are deflated instead. Or it says why the original has to stay. There are no compression settings, so none can be wrong.
-It runs in browsers and on servers with Node.
+Segmentations and floating-point maps are deflated instead. Or it says why the original has to stay. The settings are fixed, and images that arrive in HTJ2K or
+JPEG XL are brought to them too. It runs in browsers and on servers with Node.
 
 ```js
 import { createIngest } from "./ingest/index.mjs"; // on a server "./ingest/node.mjs"
@@ -66,12 +66,17 @@ byte. There are no subresolutions.
 [FORMATS.md](../FORMATS.md) says what each format becomes and what stays as it is.
 
 - **The image data decides,** not what the header says about it. Where the two contradict each other so much that one must be wrong, the image is refused.
-- **HTJ2K** has no loss, one tile, the lowest resolution first and all lengths in its header, and the number of bits that the pixels need. Lossy JPEG 2000 is
-  recoded without going through pixels, so nothing more gets lost.
+- **Every result has the settings listed here,** however the image arrived, also as HTJ2K or JPEG XL. A result with others is refused, so that a
+  [replaced encoder](#the-codecs) cannot bring them in either.
+- **HTJ2K** has one tile and one quality layer, with the lowest resolution first and each resolution in a part of its own. Their lengths are in the header, so it
+  alone tells how much to load. Without loss there are also blocks of 64 × 64, the bits that the pixels need, colour at full size, and five subresolutions, or
+  more if the shorter side has over 2,048 pixels.
+- **Lossy JPEG 2000 and lossy HTJ2K** are recoded without going through pixels, so nothing more gets lost. They keep their number of subresolutions, their
+  blocks, and colour at half the width.
 - **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they store their
   lower resolutions as separate images.
 - **Deflate** has every pixel, also of masks that arrive in RLE, JPEG-LS or JPEG 2000 without loss.
-- **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only recoded lossy JPEG 2000 may be off by 1, from rounding. From JPEG XL
+- **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only what was recoded may be off by 1, from rounding. From JPEG XL
   the JPEG file has to come back byte for byte. Its pixels are not compared, because JPEG decoders round differently. Our decoder has to take both at the right
   size, and all subresolutions from fewer bytes. What was deflated is inflated again and compared. If one frame fails, the whole image is refused.
   [One thing](#the-codecs) cannot be checked.
@@ -88,16 +93,16 @@ the image, for example if a module cannot be loaded.
 |---|---|---|
 | [OpenJPH](https://github.com/aous72/OpenJPH) | 78 KB | writing HTJ2K |
 | [libjxl](https://github.com/libjxl/libjxl) | 924 KB | packing and rebuilding JPEG |
-| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) | 134 KB | recoding lossy JPEG 2000 |
+| [OpenHTJ2K](https://github.com/osamu620/OpenHTJ2K) | 135 KB | recoding lossy JPEG 2000 and HTJ2K |
 | [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) | 101 KB | reading JPEG without loss or of 12 bits |
 | [CharLS](https://github.com/team-charls/charls) | 49 KB | reading JPEG-LS |
-| [OpenJPEG](https://github.com/uclouvain/openjpeg) | 84 KB | reading JPEG 2000 |
+| [OpenJPEG](https://github.com/uclouvain/openjpeg) | 84 KB | reading JPEG 2000 and HTJ2K |
 
-A browser only loads what an image needs. JavaScript and our two decoders add 107 KB. Deflate comes with the browser and with Node. If the modules do not lie next to `index.mjs`, for example because a
-bundler moved them, ``createIngest({ load: (name) => fetch(`/wasm/${name}.wasm`) })`` says where they are.
+A browser only loads what an image needs. JavaScript and our two decoders add 108 KB. Deflate comes with the browser and with Node. If the modules do not lie
+next to `index.mjs`, for example because a bundler moved them, ``createIngest({ load: (name) => fetch(`/wasm/${name}.wasm`) })`` says where they are.
 
 Each codec is a function from bytes to bytes, or for `deflate` one that opens a stream, and can be replaced. The checks stay the same, so a mistake in a new
-encoder leads to `check-failed` and not to a wrong image:
+encoder leads to `check-failed` and not to a wrong image or to one with other settings:
 
 ```js
 import { CodecError, createIngest } from "./ingest/node.mjs";
@@ -109,7 +114,8 @@ const ingest = await createIngest({
 **What the checks cannot notice** is a mistake of the libraries that read JPEG without loss, JPEG-LS and JPEG 2000, since their pixels are what the result is
 compared with. That is why these were compared with independent decoders, on all public files listed below: the
 [libjpeg of Thomas Richter](https://github.com/thorfdbg/libjpeg) and OpenHTJ2K. All 314 different frames in JPEG without loss, 29 in JPEG-LS and 32 in JPEG
-2000 without loss were exactly the same. Lossy ones agree within rounding. Test a new library in the same way before you use it.
+2000 without loss were exactly the same. Lossy ones agree within rounding. Test a new library in the same way before you use it. HTJ2K without loss is read by
+OpenJPEG and by our decoder, which have to agree. Only one of them reads files with several tiles, quality layers or more than 28 bits.
 
 **On a server** the codecs are native code and work on up to 4 frames at once. A mistake in one of these libraries could then take the whole process down, or
 worse, if somebody makes a file for that. `createIngest({ native: false })` keeps them inside WebAssembly there too, mostly at 1 to 4 times the time.
@@ -145,7 +151,9 @@ current Chrome and the engine of the current Safari.
 - **Cornerstone's own HTJ2K decoder** (`codec-openjph` 2.4.13) shows colour that is labelled `YBR_FULL` or `RGB` wrong, without an error, and never finishes
   if the colour has half the height. The frames are right, and other decoders show them so. With the labels `YBR_RCT` and `YBR_ICT`, which most colour gets
   here, and with grey it has no trouble. Its encoder [makes the same mistake](../htj2k/README.md#public-test-suites): colour frames that it wrote without a
-  colour transform look wrong in every other decoder. `ingest()` cannot notice that, because it keeps HTJ2K as it comes.
+  colour transform look wrong in every other decoder. `ingest()` cannot notice that, because nothing in the file is against the standard.
+- **JPEG XL files from native code and from WebAssembly** are not always identical, and their sizes can differ by a few bytes. The JPEG file in them and the
+  steps are the same.
 - **Wrongly packed masks:** DICOM wants uncompressed frames of 1 bit one after another without a gap, even if one ends inside a byte. Files where each begins
   with a new byte are refused if their size shows it.
 - **Small pictures inside the header** (icons) are left out of the new file if they are compressed, and so are digital signatures, which no longer hold.
@@ -171,6 +179,12 @@ following went through it:
   old and new files, looking at up to five frames each, and the same headers.
 - 5 larger segmentations from there, with up to 256 MB, or 984 MB inflated. In these and in the 31 among the 251 every frame was compared. The code that
   Cornerstone 5.29.8 has for segmentations also reads the 30 complete files and their single frames right.
-- 41 whole files of public slides, with up to 702 tiles, and 897 single tiles.
+- 41 whole files of public slides, with up to 702 tiles, natively and in WebAssembly.
+- 897 single tiles in JPEG, also as JPEG XL with and without steps, and 600 in lossy JPEG 2000, also as HTJ2K. However a tile arrived, it had the same settings
+  and the same picture afterwards. From JPEG and JPEG XL it even became the same file.
+- 182 HTJ2K files made with other settings: all five orders, other blocks, several tiles, quality layers, 8 to 32 bits, and colour at half the width or height.
+  152 were converted, and OpenJPH or OpenJPEG find the same picture in them as before. The other 30 were refused: lossy ones in several tiles, colour with
+  negative numbers or more than 16 bits, and grey values that need 30 bits or more.
+- 96 JPEG XL files, packed by libjxl in 12 ways. 80 became the same files as from JPEG. The other 16 had no data to rebuild the JPEG file, and were refused.
 - Over a million damaged files. Each gave a result or a reason, in at most 0.4 seconds.
-- 25 codecs that go wrong on purpose. None got a wrong image through.
+- 35 codecs that go wrong on purpose. None got a wrong image or other settings through.

@@ -4,14 +4,14 @@ import {
   DEFLATED, deflatedFile, dicomFile, element, inflated, joined, name, plainDataSet, readDicom, reject, Rejection, swapped, toJson, valueOf,
 } from "./dicom.mjs";
 import {
-  codestream, formatOf, isRgb, isStart, markedAsRgb, readJ2k, readJpeg, unpadded, unrepaired, withoutMistakes, withoutRepeats, withoutUnusedTables, withRepair,
+  codestream, formatOf, holdsJpeg, inParts, isRgb, isStart, markedAsRgb, readJ2k, readJpeg, unpadded, unrepaired, withoutMistakes, withoutUnusedTables, withRepair,
 } from "./images.mjs";
 import { bitsFor, bitsFrom, bytesOf, comesBack, near, numbers, plainFrame, rangeOf, rleFrame, same, toBits, withoutGaps } from "./pixels.mjs";
 import { typeOf } from "./tags.mjs";
 
 const UID = "1.2.840.10008.1.2";
 const [RLE, J2K_LOSSY] = [`${UID}.5`, `${UID}.4.91`];
-const [HTJ2K_LOSSLESS, HTJ2K_RPCL, HTJ2K_LOSSY] = [`${UID}.4.201`, `${UID}.4.202`, `${UID}.4.203`];
+const [HTJ2K_RPCL, HTJ2K_LOSSY] = [`${UID}.4.202`, `${UID}.4.203`];
 const [JXL_FROM_JPEG, JXL] = [`${UID}.4.111`, `${UID}.4.112`];
 const [BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES] = [`${UID}.2`, `${UID}.1.98`, `${UID}.8.1`];
 const PLAIN = [UID, `${UID}.1`, DEFLATED, BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES];
@@ -145,7 +145,8 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       const head = readJ2k(codestream(first));
       expectSize(image, head);
       // Images labelled as lossy can be so with either wavelet, and take up to 3 times the bytes if coded again from their pixels.
-      return { from: head.ht ? "htj2k" : head.reversible && syntax !== J2K_LOSSY ? "jpeg-2000" : "jpeg-2000-lossy", head };
+      const lossy = !head.reversible || syntax === (head.ht ? HTJ2K_LOSSY : J2K_LOSSY);
+      return { from: `${head.ht ? "htj2k" : "jpeg-2000"}${lossy ? "-lossy" : ""}`, head };
     }
     if (format === "jpeg-xl") return { from: "jpeg-xl" };
     if (syntax === RLE) return { from: "rle" };
@@ -154,11 +155,11 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     return reject(PLAIN.includes(syntax) ? "damaged" : "syntax", `nothing known is compressed like this: transfer syntax ${syntax}`);
   }
 
-  function route(image) {
+  async function route(image) {
     const { from, head } = arrival(image);
     if (image.segmentation || image.float || image.allocated === 1) return toDeflate(image, from, head);
-    const way = { jpeg: fromJpeg, "jpeg-2000-lossy": fromJpeg2000, htj2k: keptHtj2k, "jpeg-xl": keptJxl }[from];
-    return way ? way(image, head) : fromPixels(image, from, head);
+    const way = { jpeg: fromJpeg, "jpeg-xl": fromJxl, "jpeg-2000-lossy": fromLossyJ2k, "htj2k-lossy": fromLossyJ2k }[from] ?? fromPixels;
+    return way(image, from, head);
   }
 
   function expectSize({ width, height, components }, head) {
@@ -168,10 +169,27 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       reject(head.components === 4 ? "colour" : "header", `the file says ${components} colour channels, but the image has ${head.components}`);
   }
 
-  // ---- the ways to convert. Each gives the decision at once, and the rest only when the image is converted.
+  // ---- the ways to convert. Each gives the decision at once, and the rest only when the image is converted. HTJ2K and JPEG XL take them too, so that every
+  // result has the same settings, however the image arrived.
 
-  /** JPEG files of 8 bits are packed as they are. Two sizes besides the smallest load on their own then, which slides have as images of their own. */
-  function fromJpeg(image, head) {
+  /** Of JPEG XL only the JPEG file in it counts. */
+  async function fromJxl(image, from) {
+    const open = async (data) => {
+      const bytes = unpadded(data);
+      if (!holdsJpeg(bytes)) reject("jxl-not-jpeg", "no JPEG file can be rebuilt from this JPEG XL file");
+      const seen = await attempt("damaged", "the JPEG file cannot be rebuilt", () => codecs.jxlToJpeg(bytes));
+      return { seen, jpeg: unrepaired(seen, bytes) };
+    };
+    const first = await open(image.first), head = readJpeg(first.seen);
+    expectSize(image, head);
+    return fromJpeg(image, from, head, (data, i) => (i ? open(data) : first));
+  }
+
+  /**
+   * JPEG files of 8 bits are packed as they are. Two sizes besides the smallest load on their own then, which slides have as images of their own. If a file was
+   * packed before, `open` gives it, and what the encoder has seen of it.
+   */
+  function fromJpeg(image, from, head, open) {
     const { label, components, width, height } = image, { colours } = head, steps = !image.slide;
     const across = Math.max(...colours.map((c) => c.across)), down = Math.max(...colours.map((c) => c.down));
     const parts = colours.map((c) => `${across / c.across}x${down / c.down}`);
@@ -179,8 +197,8 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       reject("jpeg-kind", `JPEG with colour channels of sizes ${parts.join(", ")}`);
     if (width * height > MOST_JXL) reject("too-large", `the JPEG XL decoder does not take ${width} x ${height} pixels`);
     if (image.signed) reject("header", "JPEG of 8 bits has no negative numbers, but the file says so");
-    // Without a mark in the JPEG file libjxl would take red, green and blue for brightness and colour differences.
-    const unmarked = components === 3 && label === "RGB" && !head.jfif && head.adobe === undefined && !isRgb(head) && parts[1] === "1x1";
+    // Without a mark in the JPEG file libjxl would take red, green and blue for brightness and colour differences. In JPEG XL that is decided already.
+    const unmarked = from === "jpeg" && components === 3 && label === "RGB" && !head.jfif && head.adobe === undefined && !isRgb(head) && parts[1] === "1x1";
     const rgb = components === 3 && (unmarked || isRgb(head)), grey = components === 1 ? greyLabel(image) : undefined;
     if (grey === "PALETTE COLOR") reject("colour", "a palette does not go with lossy JPEG");
     const kind = (h) => [h.frame > 0xc2, h.bits, h.width, h.height, h.jfif, h.adobe, ...h.colours.flatMap((c) => [c.id, c.across, c.down])].join();
@@ -197,12 +215,12 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       return { sent, packed };
     }
     return {
-      from: "jpeg", format: "jpeg-xl", syntax: grey === "MONOCHROME1" ? JXL : JXL_FROM_JPEG, lossy: "ISO_10918_1",
+      from, format: "jpeg-xl", syntax: grey === "MONOCHROME1" ? JXL : JXL_FROM_JPEG, lossy: "ISO_10918_1",
       header: async () => ({ label: grey ?? (rgb ? "RGB" : "YBR_FULL_422"), bits: 8, signed: false }),
-      async frame(data) {
-        const jpeg = unpadded(data), h = readJpeg(jpeg);
+      async frame(data, i) {
+        const { jpeg = unpadded(data), seen = jpeg } = open ? await open(data, i) : {}, h = readJpeg(seen);
         if (kind(h) !== kind(head)) reject("header", "its frames are of different kinds");
-        const { sent, packed } = await attempt("damaged", "the JPEG file cannot be packed", () => pack(jpeg));
+        const { sent, packed } = await attempt("damaged", "the JPEG file cannot be packed", () => pack(seen));
         const bytes = sent === jpeg ? packed : withRepair(packed, sent, jpeg);
         const back = await attempt("check-failed", "the JPEG file cannot be rebuilt", () => restoreJpeg(bytes));
         if (!same(back, jpeg)) reject("check-failed", "the JPEG file does not come back as it was");
@@ -212,29 +230,35 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
         });
         expectSteps(breakpoints, false);
         // A picture without anything fine in it has nothing in its later steps. But then the file is still another one than without steps.
-        if (steps && breakpoints[0] === breakpoints[2] && same(packed, await codecs.jpegToJxl(sent, { steps: false })))
-          reject("check-failed", "jpegToJxl() ignores `steps`");
+        const has = breakpoints[2] < breakpoints[0] || (steps && !same(packed, await codecs.jpegToJxl(sent, { steps: false })));
+        if (has !== steps) reject("check-failed", "jpegToJxl() ignores `steps`");
         return { bytes, breakpoints, ...(rgb && brightnessFor(h)) };
       },
     };
   }
 
-  /** Lossy JPEG 2000 is recoded without going through pixels, because those would take far more bytes. */
-  function fromJpeg2000(image, head) {
+  /** Lossy JPEG 2000 and HTJ2K are recoded without going through pixels, because those would take far more bytes. */
+  function fromLossyJ2k(image, from, head) {
     const { width, height, components } = image;
     if (head.tiles > 1) reject("tiles", "the decoder does not take images in several tiles");
     if (image.signed && !head.signed) reject("header", "the file says that there are negative numbers, but the image has none");
     if (components === 3 && head.signed) reject("colour", "colour with negative numbers");
     const label = codedLabel(image, head);
     return {
-      from: "jpeg-2000-lossy", format: "htj2k", syntax: HTJ2K_LOSSY, lossy: head.reversible ? undefined : "ISO_15444_1",
+      from, format: "htj2k", syntax: HTJ2K_LOSSY, lossy: head.reversible ? undefined : head.ht ? "ISO_15444_15" : "ISO_15444_1",
       header: async () => ({ label, bits: head.bits, signed: head.signed }),
       async frame(data) {
         const source = codestream(data);
         expectAlike(head, readJ2k(source));
-        const wanted = await attempt("damaged", "the JPEG 2000 image cannot be decoded", () => codecs.jpeg2000ToPixels(source));
-        const made = await attempt("damaged", "the JPEG 2000 image cannot be recoded", () => codecs.jpeg2000ToHtj2k(source));
-        return checked(withoutRepeats(made), wanted.pixels, head.reversible ? 0 : 1, { width, height, label });
+        const wanted = await attempt("damaged", "the image cannot be decoded", () => codecs.jpeg2000ToPixels(source));
+        const result = (bytes) => checked(bytes, wanted.pixels, head.reversible ? 0 : 1, { width, height, label });
+        // Of a file that is right already OpenHTJ2K would make another one, with the same picture but a few more bytes.
+        if (head.ht && tellsSizes(source)) return result(source);
+        const made = await attempt("damaged", "the image cannot be recoded", () => codecs.jpeg2000ToHtj2k(source));
+        const bytes = await attempt("check-failed", "the decoder refuses the result", () => inParts(made, (b) => htj2k.breakpoints(b)));
+        // The blocks of HTJ2K are the same as before. OpenJPEG notices some damage in them or not, by where in memory they lie (mel_init in its ht_dec.c).
+        if (head.ht) await attempt("damaged", "the image cannot be decoded", () => codecs.jpeg2000ToPixels(bytes));
+        return result(bytes);
       },
     };
   }
@@ -266,7 +290,8 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       if (from === "rle") return rleFrame(data, how);
       let input = decode === "jpeg2000ToPixels" ? codestream(data) : unpadded(data);
       if (from === "jpeg-lossless") input = withoutMistakes(input, readJpeg(input));
-      const p = await attempt("damaged", "the image cannot be decoded", () => codecs[decode](input));
+      const read = () => (from === "htj2k" ? readHtj2k(input, head) : codecs[decode](input));
+      const p = await attempt(head.bits > 25 ? "too-many-bits" : "damaged", "the image cannot be decoded", read);
       expectAlike({ ...head, signed: madeSigned }, p);
       if (from === "jpeg-lossless" && bitsFor(rangeOf(p.pixels)) > p.bits)
         reject("damaged", `the image data is damaged: it has values of more than ${p.bits} bits`);
@@ -307,54 +332,12 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       lossy: { "jpeg-12-bit": "ISO_10918_1", "jpeg-ls-near": "ISO_14495_1" }[from],
       async frame(data, i) {
         const pixels = numbers(last.i === i ? last.pixels : await stands(data), bits, signed, extend);
-        const options = { transform, levels: levelsFor(width, height) };
+        const levels = levelsFor(width, height);
         const coded = await attempt("check-failed", "the image cannot be coded", () =>
-          codecs.pixelsToHtj2k({ pixels, width, height, components, bits, signed }, options));
-        return checked(coded, pixels, 0, { width, height, label, bits });
+          codecs.pixelsToHtj2k({ pixels, width, height, components, bits, signed }, { transform, levels }));
+        // No extras, the order RPCL, one quality layer, the colour transform, the sizes, blocks of 64 x 64 in HTJ2K, and the wavelet without loss.
+        return checked(coded, pixels, 0, { width, height, label, bits, settings: [0, 2, 0, 1, +transform, levels, 4, 4, 0x40, 1] });
       },
-    };
-  }
-
-  function keptHtj2k(image, head) {
-    const { width, height, components, syntax } = image, label = codedLabel(image, head);
-    if (head.tiles > 1 || head.layers > 1) reject("tiles", "the decoder does not take images in several tiles or quality layers");
-    const inOrder = head.order === 2 && head.tlm; // what the transfer syntax with RPCL in its name asks for
-    return {
-      from: "htj2k", format: "htj2k", lossy: head.reversible ? undefined : "ISO_15444_15",
-      syntax: !head.reversible || syntax === HTJ2K_LOSSY ? HTJ2K_LOSSY : inOrder && syntax === HTJ2K_RPCL ? HTJ2K_RPCL : HTJ2K_LOSSLESS,
-      header: async () => ({ label, bits: head.bits, signed: head.signed }),
-      async frame(data) {
-        const bytes = codestream(data);
-        expectAlike(head, readJ2k(bytes));
-        return attempt("damaged", "the image cannot be decoded", () => {
-          expectSame(image, htj2k.decode(bytes, { target: room(width * height * components * 4) }));
-          return { bytes, breakpoints: label === "PALETTE COLOR" ? [bytes.length] : htj2k.breakpoints(bytes) };
-        });
-      },
-    };
-  }
-
-  function keptJxl(image) {
-    const { width, height, components, syntax, label } = image;
-    return {
-      from: "jpeg-xl", format: "jpeg-xl", syntax: syntax === JXL_FROM_JPEG ? syntax : JXL,
-      header: async () => ({ label, bits: 8, signed: false }),
-      frame: (data) => attempt("damaged", "the image cannot be decoded", async () => {
-        const bytes = unpadded(data);
-        try {
-          expectSame(image, jxl.decode(bytes, { target: room(width * height * components) }));
-        } catch (e) {
-          if (e.reason === "unsupported") reject("jxl-not-jpeg", "the decoder only takes JPEG XL that was made from a JPEG file");
-          throw e;
-        }
-        const result = { bytes, breakpoints: jxl.breakpoints(bytes) };
-        if (label === "RGB") try {
-          Object.assign(result, brightnessFor(readJpeg(await codecs.jxlToJpeg(bytes))));
-        } catch (e) {
-          if (!(e instanceof CodecError)) throw e; // there is no JPEG file in it, so nobody can tell
-        }
-        return result;
-      }),
     };
   }
 
@@ -365,7 +348,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   function toDeflate(image, from, head) {
     const { set, width, height, components, count, bytes, allocated, float } = image, { tag } = image.file.pixels;
     if (allocated === 1 && head?.bits > 1) reject("header", `the file says that pixels have 1 bit, but in the image they have ${head.bits}`);
-    if (["jpeg", "jpeg-12-bit", "jpeg-ls-near", "jpeg-2000-lossy", "jpeg-xl"].includes(from) || (from === "htj2k" && (!head.reversible || image.syntax === HTJ2K_LOSSY)))
+    if (["jpeg", "jpeg-12-bit", "jpeg-ls-near", "jpeg-2000-lossy", "htj2k-lossy", "jpeg-xl"].includes(from))
       reject("segmentation", `segmentations and images of 1 bit stay as they are in this format: ${from}`);
     const coded = from === "uncompressed" || from === "deflate" ? undefined : reading(image, from, head);
     const own = allocated === 1 ? 1 : coded?.allocated ?? allocated, size = width * height * components * own; // of a frame, in bits
@@ -412,7 +395,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     return reject("colour", label ? `colours of the kind ${label}` : "the file does not say which colours it has");
   }
 
-  /** For JPEG 2000 and HTJ2K that stay as they are coded. */
+  /** For what is recoded without going through pixels. */
   function codedLabel(image, head) {
     if (image.components === 1) return greyLabel(image);
     return head.transform ? (head.reversible ? "YBR_RCT" : "YBR_ICT") : colourLabel(image, head);
@@ -431,17 +414,47 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   }
 
   function expectAlike(a, b) {
-    for (const key of ["width", "height", "components", "bits", "signed", ...(b.levels === undefined ? [] : ["transform", "reversible"])])
+    for (const key of ["width", "height", "components", "bits", "signed", ...(b.reversible === undefined ? [] : ["transform", "reversible"])])
       if (a[key] !== b[key]) reject("header", `its frames are of different kinds: ${key} is ${a[key]} and ${b[key]}`);
   }
 
-  function checked(bytes, wanted, off, { width, height, label, bits = 0 }) {
+  /**
+   * The pixels of HTJ2K without loss. Two decoders have to see the same, unless one of them does not take the image: OpenJPEG stops at 28 bits, ours at several
+   * tiles or quality layers.
+   */
+  async function readHtj2k(bytes, { bits }) {
+    if (bits > 28) return htj2k.decode(bytes);
+    const p = await codecs.jpeg2000ToPixels(bytes);
+    try {
+      const { pixels } = htj2k.decode(bytes, { target: room(p.pixels.byteLength) });
+      if (!near(pixels, p.pixels, 0)) reject("check-failed", "two decoders see different pixels in the image");
+    } catch (e) {
+      if (e.reason !== "unsupported") throw e;
+    }
+    return p;
+  }
+
+  /** Whether the smallest size comes first in HTJ2K and the header, with the mark that follows it, tells where each one ends. That takes a part for each. */
+  function tellsSizes(bytes) {
+    const { order, start } = readJ2k(bytes);
+    try {
+      return order === 2 && `${htj2k.breakpoints(bytes.subarray(0, start + 4))}` === `${htj2k.breakpoints(bytes)}`;
+    } catch (e) {
+      if (e.name !== "FrameError") throw e;
+      return false;
+    }
+  }
+
+  function checked(bytes, wanted, off, { width, height, label, bits = 0, settings }) {
     return attempt(bits > 25 ? "too-many-bits" : "check-failed", "the decoder refuses the result", () => {
       // Nothing may wait between these two, because the frames that are in work share the room.
       const r = htj2k.decode(bytes, { target: room(wanted.byteLength) });
       if (r.width !== width || r.height !== height || !near(r.pixels, wanted, off)) reject("check-failed", "the result shows other pixels than the original");
       const breakpoints = htj2k.breakpoints(bytes);
       expectSteps(breakpoints, true);
+      if (!tellsSizes(bytes)) reject("check-failed", "the header of the result does not tell where each size ends");
+      const head = readJ2k(bytes);
+      if (settings && (head.bits !== bits || `${head.settings}` !== `${settings}`)) reject("check-failed", "the result has other settings than it should");
       // Numbers of palette entries mean nothing once they are averaged.
       return { bytes, breakpoints: label === "PALETTE COLOR" ? [bytes.length] : breakpoints };
     });
@@ -511,7 +524,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   }
 
   async function convert(source, save) {
-    const image = await describe(source), way = route(image), { count, bytes } = image, frames = [], running = [];
+    const image = await describe(source), way = await route(image), { count, bytes } = image, frames = [], running = [];
     if (save && !way.frame) reject("float", "floating-point numbers only come as a complete file, without `save`");
     const header = newHeader(image, way, await way.header()), file = save ? undefined : await way.file?.();
     const finish = async () => {
@@ -557,7 +570,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
 
   return Object.assign((source, { save } = {}) => decided(() => convert(source, save)), {
     check: (source) => decided(async () => {
-      const { format, syntax, from } = route(await describe(source));
+      const { format, syntax, from } = await route(await describe(source));
       return { format, transferSyntax: syntax, from };
     }),
     restoreJpeg,
