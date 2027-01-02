@@ -16,7 +16,7 @@ const [JXL_LOSSLESS, JXL_FROM_JPEG, JXL] = [`${UID}.4.110`, `${UID}.4.111`, `${U
 const [BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES] = [`${UID}.2`, `${UID}.1.98`, `${UID}.8.1`];
 const PLAIN = [UID, `${UID}.1`, DEFLATED, BIG_ENDIAN, IN_FRAGMENTS, DEFLATED_FRAMES];
 const VIDEO = /^1\.2\.840\.10008\.1\.2\.(4\.10\d|7\.\d+)/;
-const SLIDE = "1.2.840.10008.5.1.4.1.1.77.1.6", SEGMENTATIONS = ["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"];
+const SEGMENTATIONS = ["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"];
 
 const [SOP_CLASS, MODALITY, SYNTAXES] = [0x00080016, 0x00080060, 0x00083002];
 const [SAMPLES, PHOTOMETRIC, PLANAR, FRAMES, ROWS, COLUMNS] = [0x00280002, 0x00280004, 0x00280006, 0x00280008, 0x00280010, 0x00280011];
@@ -63,7 +63,6 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
       signed: get(SIGNED) === 1,
       planar: get(PLANAR) === 1,
       label: String(get(PHOTOMETRIC) ?? "").toUpperCase(),
-      slide: get(SOP_CLASS) === SLIDE,
     };
     const { width, height, components } = image;
     if (!width || !height) reject("header", "the file does not say how large the image is");
@@ -195,11 +194,11 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
   }
 
   /**
-   * JPEG files of 8 bits are packed as they are. Two sizes besides the smallest load on their own then, which slides have as images of their own. If a file was
-   * packed before, `open` gives it, and what the encoder has seen of it.
+   * JPEG files of 8 bits are packed as they are, in steps, so that 1:4 and 1:2 need only a part of the file. If a file was packed before, `open` gives it, and
+   * what the encoder has seen of it.
    */
   function fromJpeg(image, from, head, open) {
-    const { label, components, width, height } = image, { colours } = head, steps = !image.slide;
+    const { label, components, width, height } = image, { colours } = head;
     const across = Math.max(...colours.map((c) => c.across)), down = Math.max(...colours.map((c) => c.down));
     const parts = colours.map((c) => `${across / c.across}x${down / c.down}`);
     if (components === 3 && (parts[0] !== "1x1" || parts[1] !== parts[2] || !SAMPLINGS.includes(parts[1])))
@@ -215,11 +214,11 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
     async function pack(jpeg) {
       let sent = unmarked ? markedAsRgb(jpeg) : jpeg, packed;
       try {
-        packed = await codecs.jpegToJxl(sent, { steps });
+        packed = await codecs.jpegToJxl(sent, { steps: true });
       } catch (e) {
         const repaired = e instanceof CodecError ? withoutUnusedTables(sent, readJpeg(sent)) : undefined;
         if (!repaired) throw e;
-        packed = await codecs.jpegToJxl((sent = repaired), { steps });
+        packed = await codecs.jpegToJxl((sent = repaired), { steps: true });
       }
       return { sent, packed };
     }
@@ -239,8 +238,7 @@ export function makeIngest({ codecs, htj2k, jxl, tidy = () => {}, parallel = 1 }
         });
         expectSteps(breakpoints, false);
         // A picture without anything fine in it has nothing in its later steps. But then the file is still another one than without steps.
-        const has = breakpoints[2] < breakpoints[0] || (steps && !same(packed, await codecs.jpegToJxl(sent, { steps: false })));
-        if (has !== steps) reject("check-failed", "jpegToJxl() ignores `steps`");
+        if (breakpoints[2] === breakpoints[0] && same(packed, await codecs.jpegToJxl(sent, { steps: false }))) reject("check-failed", "jpegToJxl() ignores `steps`");
         return { bytes, breakpoints, ...(rgb && brightnessFor(h)) };
       },
     };

@@ -45,11 +45,11 @@ async function hands(native) {
   const one = deflateRawSync(new Uint8Array(2 ** 24)), item = Buffer.alloc(8 + one.length + (one.length % 2)); item.write("feff00e0", "hex"); item.writeUInt32LE(item.length - 8, 4); one.copy(item, 8);
   const large = Buffer.concat([start, Buffer.from("feff00e000000000", "hex"), ...Array(65).fill(item), Buffer.from("feffdde000000000", "hex")]);
   assert.equal((await ingest(large)).rejected.reason, "too-large"); await assert.rejects(ingest(large, { save: () => { throw new Error("got one"); } }), /got one/);
-  // Slides are packed without steps and everything else with them, also if it arrives as JPEG XL that is not.
+  // A slide gets the same files as any other image, and keeps them when it is read again.
   const slide = await ingest(await read("slide.dcm")), { set } = await readDicom(new Blob([await read("slide.dcm")])), hasSteps = ({ frames }) => frames.map(({ breakpoints: b }) => b[2] < b[0]);
   const as = (classUid, { transferSyntax, frames }) => ingest(dicomFile(new Map([...set, [0x00080016, element("UI", classUid)]]), transferSyntax, frames.map((f) => f.bytes)));
   const photo = await as("1.2.840.10008.5.1.4.1.1.7", slide), back = await as("1.2.840.10008.5.1.4.1.1.77.1.6", photo);
-  assert.deepEqual([hasSteps(slide), hasSteps(photo)], [[false, false], [true, true]]); assert.deepEqual(back.frames, slide.frames);
+  assert.deepEqual(hasSteps(slide), [true, true]); assert.deepEqual([photo.frames, back.frames], [slide.frames, slide.frames]);
   // What is in sequences goes into the new file byte for byte. The items of this one have no length.
   const whole = await read("header.dcm"), at = whole.indexOf(Buffer.from("0800401153510000ffffffff", "hex")) + 12, end = whole.indexOf(Buffer.from("feffdde000000000", "hex"), at);
   assert.ok(end > at && whole.readUInt32LE(at + 4) === 0xffffffff && Buffer.from(await (await ingest(whole)).toFile().arrayBuffer()).includes(whole.subarray(at, end)));
@@ -83,7 +83,7 @@ async function codecs(native) {
     ["dose", { pixelsToHtj2k: () => otherBlocks }, failed],
     ["implicit", { pixelsToHtj2k: () => { throw new CodecError("no"); } }, failed],
     ["jpeg", { jpegToJxl: (b) => right.jpegToJxl(b, { steps: false }) }, failed],
-    ["slide", { jpegToJxl: (b) => right.jpegToJxl(b, { steps: true }) }, failed],
+    ["slide", { jpegToJxl: (b) => right.jpegToJxl(b, { steps: false }) }, failed],
     ["jpeg", { jpegToJxl: async (b, o) => spoiled(await right.jpegToJxl(b, o)) }, failed],
     ["jpeg", { jxlToJpeg: async (b) => spoiled(await right.jxlToJpeg(b)) }, failed],
     ["jpeg", { jpegToJxl: async () => { throw new CodecError("out of memory"); } }, ["too-large"]],

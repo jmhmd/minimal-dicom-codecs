@@ -57,8 +57,7 @@ async function converted(ingest, decoders, bytes, wanted) {
       same([order, layers, told, parts.length], [2, 1, parts, levels + 1], "the order, the quality layers, the lengths in the header and the number of parts");
       if (transferSyntax.endsWith(".202")) same([flags, transform === 1, blocks], [0, wanted.label === "YBR_RCT", [4, 4, 0x40, 1]], "the settings of HTJ2K without loss");
     }
-    // Without steps only the smallest size of a JPEG XL file can come before the rest, and does not in files as small as here.
-    ok(breakpoints.every((n, k) => (k === 0 ? n <= b.length : wanted.steps ? n < breakpoints[k - 1] : n === breakpoints[k - 1])), `the sizes take ${breakpoints}`);
+    ok(breakpoints.every((n, k) => (k === 0 ? n <= b.length : n < breakpoints[k - 1])), `the sizes take ${breakpoints}`);
     if (wanted.sizes) same(breakpoints.length, wanted.sizes, "the number of sizes");
     const small = (bytes) => decoder.decode(bytes, { reduce: last }).pixels;
     same([...small(b.subarray(0, breakpoints[last]))], [...small(b)], "the smallest size from the beginning of the file");
@@ -80,7 +79,7 @@ async function converted(ingest, decoders, bytes, wanted) {
   const file = await hash(frames.map((f) => f.bytes));
   same(await hash(again.frames.map((f) => f.bytes)), file, "the hash of its frames");
   // However a picture arrives, it becomes the same file. Only what is recoded without going through pixels keeps some settings.
-  return transferSyntax.endsWith(".203") ? undefined : { picture: [transferSyntax, wanted.label, metadata["00280101"].Value, wanted.pixels ?? wanted.jpeg, wanted.steps].join(), file };
+  return transferSyntax.endsWith(".203") ? undefined : { picture: [transferSyntax, wanted.label, metadata["00280101"].Value, wanted.pixels ?? wanted.jpeg].join(), file };
 }
 
 async function inflated(bytes, inFile = false) {

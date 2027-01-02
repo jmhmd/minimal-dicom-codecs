@@ -73,8 +73,7 @@ byte. There are no subresolutions.
   more if the shorter side has over 2,048 pixels.
 - **Lossy JPEG 2000 and lossy HTJ2K** are recoded without going through pixels, so nothing more gets lost. They keep their number of subresolutions, their
   blocks, and colour at half the width.
-- **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all. Slides are packed without steps, because they store their
-  lower resolutions as separate images.
+- **JPEG XL** holds the JPEG file unchanged and loads in steps: 1:8, 1:4, 1:2, all.
 - **Deflate** has every pixel, also of masks that arrive in RLE, JPEG-LS, JPEG 2000 or JPEG XL without loss.
 - **Every result is checked.** HTJ2K has to give exactly the pixels that were there; only what was recoded may be off by 1, from rounding. From JPEG XL
   the JPEG file has to come back byte for byte. Its pixels are not compared, because JPEG decoders round differently. Our decoder has to take both at the right

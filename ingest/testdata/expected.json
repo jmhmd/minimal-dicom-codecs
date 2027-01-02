@@ -5,7 +5,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82"
 },
@@ -15,7 +14,6 @@
 "label": "MONOCHROME1",
 "frames": 3,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "e54f26f03061ca64caad713d16a3555c4983daba"
 },
@@ -25,7 +23,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
 },
@@ -35,7 +32,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "9f0b0a37400fc6442cb7c956823666b4f2803e0f"
 },
@@ -45,7 +41,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82"
 },
@@ -55,7 +50,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "7e8d134170110d2f8e91d63d9ac3004b76823c2c"
 },
@@ -68,7 +62,6 @@
 "00280004",
 "00280006"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -80,7 +73,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "d78be5012a3d99204943b80b88671b183d5ac91d"
 },
@@ -90,7 +82,6 @@
 "label": "PALETTE COLOR",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "03f670518583514d58b9957d7d7ebf7b1fa91d2a"
 },
@@ -102,7 +93,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "d4e6eb9c0724f10bd3b3a2ab252790fc1b55901a"
 },
@@ -115,7 +105,6 @@
 "00280101",
 "00280102"
 ],
-"steps": true,
 "type": "Uint32Array",
 "pixels": "0b2800cdb871c04bd6fb2024bbd070301197a4c4",
 "values": {
@@ -136,7 +125,6 @@
 "00280101",
 "00280102"
 ],
-"steps": true,
 "type": "Uint32Array",
 "pixels": "9f2f8ae63e3c2981d0640092b3b744dedae4f16e",
 "values": {
@@ -163,7 +151,6 @@
 "00280101",
 "00280102"
 ],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "64eab1c5010db771630b066e4c7db28ddf8bc184",
 "values": {
@@ -187,7 +174,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "0f91a48b614408228b6813c533bbe309e3270660"
 },
@@ -197,7 +183,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "4f4522caf8640f33a51ca5736555d1b488bd47b1"
 },
@@ -207,7 +192,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "1489f923c4dca729178b3e3233458550d8dddf29"
 },
@@ -220,7 +204,6 @@
 "00280101",
 "00280102"
 ],
-"steps": true,
 "type": "Uint32Array",
 "pixels": "5e33855f73f02608c988b4331c87789b15ee7baa"
 },
@@ -230,7 +213,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "92cb99e0663132fe46035088cc8fa8dcb38b1adb",
 "sizes": 7
@@ -241,7 +223,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82"
 },
@@ -251,7 +232,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
 },
@@ -263,7 +243,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -273,7 +252,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -283,7 +261,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82"
 },
@@ -293,7 +270,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -303,7 +279,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "5bf3b19e36fabedb2948b9caec9506dbd2a4cf56"
 },
@@ -313,7 +288,6 @@
 "label": "YBR_FULL_422",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -339,7 +313,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -379,7 +352,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -400,7 +372,6 @@
 "00282112",
 "00282114"
 ],
-"steps": false,
 "type": "Uint8Array",
 "means": [
 [
@@ -426,7 +397,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "621c4ad42e157d5a733d38a65c61c5a0475f8436"
 },
@@ -451,7 +421,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -465,7 +434,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "6312589889e2cf39885538e3eeef83be8e4c06ca"
 },
@@ -475,7 +443,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82"
 },
@@ -487,7 +454,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -497,7 +463,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -511,7 +476,6 @@
 "00280106",
 "00409096"
 ],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82",
 "values": {
@@ -549,7 +513,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -565,7 +528,6 @@
 "label": "YBR_RCT",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -575,7 +537,6 @@
 "label": "YBR_RCT",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -588,7 +549,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "03f670518583514d58b9957d7d7ebf7b1fa91d2a"
 },
@@ -598,7 +558,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -608,7 +567,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -622,7 +580,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -646,7 +603,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157"
 },
@@ -656,7 +612,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
 },
@@ -666,7 +621,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
 },
@@ -680,7 +634,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -700,7 +653,6 @@
 "changes": [
 "00880200"
 ],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -766,7 +718,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "75203952e113b2515f2fd6bea9437520454d6a82",
 "metadata": {
@@ -1353,7 +1304,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "37944751b7d16dffd95b1770f1fc00c0c13dd46b"
 },
@@ -1363,7 +1313,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "f8ecfab8a6762f0595f4b66e354b1b4f159e221e"
 },
@@ -1376,7 +1325,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "f8ecfab8a6762f0595f4b66e354b1b4f159e221e"
 },
@@ -1431,7 +1379,6 @@
 "changes": [
 "00280004"
 ],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157",
 "sizes": 6
@@ -1442,7 +1389,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint32Array",
 "pixels": "0b2800cdb871c04bd6fb2024bbd070301197a4c4"
 },
@@ -1455,7 +1401,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "3ba5ece1e5603e09642b6a3f5169b436b0ebe240"
 },
@@ -1469,7 +1414,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -1490,7 +1434,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -1510,7 +1453,6 @@
 "label": "YBR_RCT",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint8Array",
 "pixels": "91076e0ceb24669284a6339601a6debbdf549157",
 "sizes": 3
@@ -1525,7 +1467,6 @@
 "00282112",
 "00282114"
 ],
-"steps": false,
 "type": "Uint8Array",
 "means": [
 [
@@ -1547,7 +1488,6 @@
 "00282112",
 "00282114"
 ],
-"steps": true,
 "type": "Uint8Array",
 "means": [
 [
@@ -1570,7 +1510,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint32Array",
 "pixels": "38fc005eeacab281404cacf88c9f64a5e23d1ee3"
 },
@@ -1580,7 +1519,6 @@
 "label": "MONOCHROME2",
 "frames": 2,
 "changes": [],
-"steps": true,
 "type": "Int16Array",
 "pixels": "3ec9cef19d8de26b8755cb892b6d1911b74c21f6"
 },
@@ -1590,7 +1528,6 @@
 "label": "MONOCHROME2",
 "frames": 1,
 "changes": [],
-"steps": true,
 "type": "Uint16Array",
 "pixels": "c18ce74fbd36fc60844caed186b290fda84a54e5"
 },

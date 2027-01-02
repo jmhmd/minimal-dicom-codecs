@@ -43,10 +43,10 @@ def file(name, syntax, pixels, like, bits, label="MONOCHROME2", frames=1, save={
     return d
 
 
-def becomes(name, source, stored, want, changes="", label="MONOCHROME2", exact=True, jpeg=None, steps=True, **more):
+def becomes(name, source, stored, want, changes="", label="MONOCHROME2", exact=True, jpeg=None, **more):
     """What has to become of a file: `want` are the pixels of all frames as the decoder has to give them, `changes` the fields that get another value.
     In `more` can be `sizes`, how many sizes there are, and `values`, some fields as they have to be in DICOM JSON."""
-    a = want if isinstance(want, list) else [want]; e = expected[name] = {"from": source, "transferSyntax": UID + stored, "label": label, "frames": len(a), "changes": changes.split(), "steps": steps}
+    a = want if isinstance(want, list) else [want]; e = expected[name] = {"from": source, "transferSyntax": UID + stored, "label": label, "frames": len(a), "changes": changes.split()}
     e["type"] = {"u": "Uint", "i": "Int"}[a[0].dtype.kind] + f"{8 * a[0].itemsize}Array"
     if exact: e["pixels"] = hashlib.sha1(b"".join(f.tobytes() for f in a)).hexdigest()
     else: e["means"] = [[round(float(m), 2) for m in np.atleast_1d(f.mean((0, 1)))] for f in a]
@@ -124,7 +124,7 @@ for mark, first in (b"\xff\xc0", 10), (b"\xff\xda", 5):
     for k in range(3): bare[bare.index(mark) + first + k * (3 if mark == b"\xff\xc0" else 2)] = k + 1
 bare = bytes(bare); file("jpeg-unmarked", ".4.50", [bare], colour, 8, "RGB"); becomes("jpeg-unmarked", "jpeg", ".4.111", ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB"), LOSSY, "RGB", False, [bare])
 at = direct.index(b"\xff\xdb"); tile = direct[:at] + b"\xff\xdb" + struct.pack(">HB", 67, 3) + bytes([99] * 64) + direct[at:]
-file("slide", ".4.50", [tile, tile], colour, 8, "RGB", SOPClassUID=SLIDE); becomes("slide", "jpeg", ".4.111", [ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB")] * 2, LOSSY, "RGB", False, [tile, tile], False)
+file("slide", ".4.50", [tile, tile], colour, 8, "RGB", SOPClassUID=SLIDE); becomes("slide", "jpeg", ".4.111", [ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB")] * 2, LOSSY, "RGB", False, [tile, tile])
 j = ic.jpeg8_encode(cr, 90, bitspersample=12); file("jpeg-12-bit", ".4.51", [j], cr, 12); becomes("jpeg-12-bit", "jpeg-12-bit", ".4.202", ic.jpeg8_decode(j), LOSSY)
 sof = direct.index(b"\xff\xc0"); patched = lambda at, *v: direct[:at] + bytes(v) + direct[at + len(v):]
 for name, j in dict(arithmetic=patched(sof, 0xff, 0xc9), quarter=patched(sof + 11, 0x41), uneven=patched(sof + 11, 0x22, 0, 2, 0x11, 0, 3, 0x12)).items(): file("jpeg-" + name, ".4.50", [j], colour, 8, "RGB"); refused("jpeg-" + name, "jpeg-kind")
@@ -256,7 +256,7 @@ file("htj2k-lossy", ".4.203", [j], colour, 8, "YBR_ICT"); becomes("htj2k-lossy",
 file("htj2k-lossy-layers", ".4.203", [layers(colour, **lossy, **other)], colour, 8, "YBR_ICT"); becomes("htj2k-lossy-layers", "htj2k-lossy", ".4.203", seen, LOSSY, "YBR_ICT", False, sizes=3)
 file("htj2k-lossy-tiles", ".4.203", [ht(colour, tile=(32, 32), **lossy)], colour, 8, "YBR_ICT"); refused("htj2k-lossy-tiles", "tiles")
 file("htj2k-exact", ".4.203", [ht(colour, **other)], colour, 8, "YBR_RCT"); becomes("htj2k-exact", "htj2k-lossy", ".4.203", colour, "", "YBR_RCT", sizes=3)
-file("jpeg-xl-slide", ".4.111", [pack(direct)], colour, 8, "RGB", SOPClassUID=SLIDE); becomes("jpeg-xl-slide", "jpeg-xl", ".4.111", ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB"), LOSSY, "RGB", False, [direct], False)
+file("jpeg-xl-slide", ".4.111", [pack(direct)], colour, 8, "RGB", SOPClassUID=SLIDE); becomes("jpeg-xl-slide", "jpeg-xl", ".4.111", ic.jpeg8_decode(direct, colorspace="RGB", outcolorspace="RGB"), LOSSY, "RGB", False, [direct])
 # libjxl took this one for brightness and colour differences, so that is what it shows, whatever the file says.
 file("jpeg-xl-unmarked", ".4.111", [pack(bare)], colour, 8, "RGB"); becomes("jpeg-xl-unmarked", "jpeg-xl", ".4.111", ic.jpegxl_decode(pack(bare)), f"{LABEL} {LOSSY}", "YBR_FULL_422", False, [bare])
 j = pack(photo[0]); at = j.index(b"jbrd") - 4; file("jpeg-xl-no-jpeg", ".4.111", [j[:at] + j[at + struct.unpack(">I", j[at:at + 4])[0]:]], colour, 8, "YBR_FULL_422"); refused("jpeg-xl-no-jpeg", "jxl-not-jpeg")
